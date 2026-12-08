@@ -55,6 +55,7 @@ def mock_acp(notifs):
     a.initialize = AsyncMock()
     a.close = AsyncMock()
     a.session_new = AsyncMock(return_value="s1")
+    a.session_exists = AsyncMock(return_value=True)
     a.session_prompt = MagicMock(side_effect=lambda sid, text: _stream(*notifs))
     a.config = GoosedConfig(port=1, secret="x", provider="mistral", model="mistral-medium")
     return a

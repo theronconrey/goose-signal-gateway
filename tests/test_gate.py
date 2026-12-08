@@ -81,10 +81,11 @@ class GateTestCase(unittest.TestCase):
         sh(self.root, "git", "config", "user.email", "a@example.invalid")
         (self.root / "docs/roadmap").mkdir(parents=True)
         (self.root / "docs/roadmap/plan.toml").write_text(PLAN)
-        (self.root / "src").mkdir()
-        (self.root / "src/a.txt").write_text("one\n")
         self.commit("init")
         self.base = self.head()
+        (self.root / "src").mkdir()
+        (self.root / "src/a.txt").write_text("one\n")
+        self.commit("work")
         os.environ.pop("GATE_ACTOR", None)
 
     def tearDown(self):
@@ -106,6 +107,13 @@ class GateTestCase(unittest.TestCase):
     def state(self, gid: str) -> str:
         plan = gate.load_plan(self.root)
         return gate.goal_state(self.root, plan, gid, self.head())["state"]
+
+    def edit_plan(self, old: str, new: str):
+        path = self.root / "docs/roadmap/plan.toml"
+        text = path.read_text()
+        assert old in text, old
+        path.write_text(text.replace(old, new, 1))
+        self.commit("plan edit")
 
     def findings_file(self, findings: list) -> str:
         path = self.root.parent / f"findings-{id(findings)}.json"
@@ -270,6 +278,86 @@ class VerifyTests(GateTestCase):
         code, out = self.gate("verify", "--milestone", "M1", "--exclude", "G3")
         self.assertEqual(code, 1)
         self.assertIn("G1 regressed", out)
+
+
+class ReviewFindingsRegressionTests(GateTestCase):
+    """One test per finding from the first G0.2 review (F1-F9)."""
+
+    def test_f1_redefined_check_invalidates_old_receipt(self):
+        self.satisfy_g1()
+        self.edit_plan('run = "test -e src/a.txt"', 'run = "test -e src/a.txt && false"')
+        self.assertNotEqual(self.state("G1"), "ready")
+        code, out = self.gate("close", "G1")
+        self.assertEqual(code, 2)
+        self.assertIn("definition changed", out)
+
+    def test_f2_review_before_checks_by_same_actor_does_not_count(self):
+        self.gate("attest", "G1", "eyeball", "--evidence", "looked at src/a.txt, it says one")
+        self.assertEqual(
+            self.gate("review", "G1", "--base", self.base, "--verdict", "approve", "--by", "alice")[0], 0
+        )
+        self.gate("check", "G1", "--by", "alice")
+        code, out = self.gate("close", "G1")
+        self.assertEqual(code, 2)
+        self.assertIn("also ran this goal's checks", out)
+
+    def test_f3_empty_diff_review_rejected(self):
+        self.gate("check", "G1", "--by", "author")
+        code, out = self.gate("review", "G1", "--base", self.head(), "--verdict", "approve", "--by", "r")
+        self.assertEqual(code, 2)
+        self.assertIn("empty", out)
+
+    def test_f4_timeout_output_is_text(self):
+        self.edit_plan(
+            'run = "test -e src/a.txt"', 'run = "echo hello; sleep 5"\n      timeout = 1'
+        )
+        self.gate("check", "G1")
+        rec = gate.latest(gate.read_receipts(self.root, "G1"), "check")
+        tail = rec["checks"][0]["tail"]
+        self.assertIn("TIMEOUT", tail)
+        self.assertIn("hello", tail)
+        self.assertNotIn("b'", tail)
+
+    def test_f5_non_utf8_output_still_writes_receipt(self):
+        self.edit_plan('run = "test -e src/a.txt"', "run = \"printf '\\\\xff\\\\xfe'\"")
+        code, out = self.gate("check", "G1")
+        self.assertEqual(code, 0, out)
+        rec = gate.latest(gate.read_receipts(self.root, "G1"), "check")
+        self.assertTrue(rec["pass"])
+
+    def test_f6_dependency_cycle_caught_by_lint_and_state(self):
+        plan = gate.load_plan(self.root)
+        plan["goal"][0]["depends"] = ["G2"]
+        self.assertTrue(any("cycle" in e for e in gate.lint_plan(plan)))
+        with self.assertRaises(gate.GateError):
+            gate.goal_state(self.root, plan, "G1", self.head())
+
+    def test_f7_untracked_findings_file_in_repo_is_allowed(self):
+        self.gate("check", "G1", "--by", "author")
+        (self.root / "findings.json").write_text("[]")
+        code, out = self.gate(
+            "review", "G1", "--base", self.base, "--verdict", "approve",
+            "--findings", str(self.root / "findings.json"), "--by", "r",
+        )
+        self.assertEqual(code, 0, out)
+
+    def test_f8_rename_out_of_receipts_counts_as_dirty(self):
+        self.gate("check", "G1")
+        self.commit("receipts")
+        sh(self.root, "git", "mv", "docs/roadmap/receipts/G1.jsonl", "src/evil.txt")
+        self.assertIn("src/evil.txt", gate.dirty_paths(self.root))
+
+    def test_f9_malformed_findings_give_gate_error(self):
+        self.gate("check", "G1", "--by", "author")
+        for content in ('["oops"]', '[{"id": '):
+            f = self.root.parent / "bad-findings.json"
+            f.write_text(content)
+            self.addCleanup(lambda p=f: p.unlink(missing_ok=True))
+            code, out = self.gate(
+                "review", "G1", "--base", self.base, "--verdict", "changes", "--findings", str(f), "--by", "r"
+            )
+            self.assertEqual(code, 2, out)
+            self.assertNotIn("Traceback", out)
 
 
 if __name__ == "__main__":

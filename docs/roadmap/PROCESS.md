@@ -16,7 +16,7 @@ another agent can re-check, tied to an exact commit.
 | **Check** | A measurable condition attached to a goal. `cmd` checks are shell commands that pass on an expected exit code. `manual` checks are things only a person or a live system can show (a message arriving on a phone) and need written evidence. |
 | **Gate** | The condition for closing a goal: every check passed on a clean tree, every manual check attested, an independent review approved, and none of it stale. |
 | **Receipt** | One JSON line in `receipts/<goal>.jsonl`, appended by `gate.py`. Types: `check`, `attest`, `review`, `close`. Never edit or delete receipts. |
-| **Stale** | A receipt stops counting when the goal's `paths` change after it was recorded, or when it was recorded on a dirty tree, or when HEAD no longer descends from it. |
+| **Stale** | A receipt stops counting when the goal's `paths` change after it was recorded, when it was recorded on a dirty tree, when HEAD no longer descends from it, or (for check receipts) when that check's `run` or `expect_exit` has been changed in `plan.toml` since. |
 | **Milestone** | A group of goals with an exit gate goal (`G<n>.GATE`) that re-runs everything. |
 
 Goal state is derived from receipts and never typed by hand:
@@ -36,7 +36,8 @@ draft -> todo -> in-progress -> ready -> done
 - **Reviewer**: a different agent or person with fresh context. Gets the diff
   and the goal's outcome and checks, not the implementer's explanation.
   `gate.py review` rejects a reviewer whose name matches anyone who ran that
-  goal's checks. Agents identify themselves with `--by` or `GATE_ACTOR`, e.g.
+  goal's checks, and `close` checks it again, so the order of review and
+  checks doesn't matter. A review of an empty diff is rejected. Agents identify themselves with `--by` or `GATE_ACTOR`, e.g.
   `GATE_ACTOR=claude:implementer` and `--by claude:reviewer`.
 
 ## The loop for one goal

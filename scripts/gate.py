@@ -74,11 +74,29 @@ def head_sha(root: Path) -> str:
     return _git(root, "rev-parse", "HEAD").stdout.strip()
 
 
-def dirty_paths(root: Path) -> list[str]:
-    """Uncommitted changes, ignoring the receipts directory itself."""
-    out = _git(root, "status", "--porcelain", "--untracked-files=all").stdout
-    paths = [line[3:] for line in out.splitlines() if line.strip()]
-    return [p for p in paths if not p.startswith(f"{RECEIPTS.as_posix()}/")]
+def dirty_paths(root: Path, ignore: tuple[str, ...] = ()) -> list[str]:
+    """Uncommitted changes, ignoring the receipts directory and any `ignore` paths.
+
+    Uses -z so paths are unquoted and both sides of a rename/copy are seen: a
+    rename out of the receipts directory must still count as dirty.
+    """
+    out = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+    entries = out.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        status, path = entry[:2], entry[3:]
+        paths.append(path)
+        if "R" in status or "C" in status:
+            if i < len(entries) and entries[i]:
+                paths.append(entries[i])
+            i += 1
+    prefix = f"{RECEIPTS.as_posix()}/"
+    return [p for p in paths if not p.startswith(prefix) and p not in ignore]
 
 
 def _pathspecs(goal: dict) -> list[str]:
@@ -183,6 +201,28 @@ def lint_plan(plan: dict, no_drafts_in: str | None = None) -> list[str]:
         for dep in g.get("depends", []):
             if dep not in goals:
                 errors.append(f"{gid}: unknown dependency {dep}")
+
+    # dependency cycles (iterative DFS; 0=unseen, 1=on stack, 2=done)
+    color = {gid: 0 for gid in goals}
+    for start in goals:
+        if color[start]:
+            continue
+        stack = [(start, iter(goals[start].get("depends", [])))]
+        color[start] = 1
+        while stack:
+            node, deps = stack[-1]
+            for dep in deps:
+                if dep not in goals:
+                    continue
+                if color[dep] == 1:
+                    errors.append(f"dependency cycle through {node} -> {dep}")
+                elif color[dep] == 0:
+                    color[dep] = 1
+                    stack.append((dep, iter(goals[dep].get("depends", []))))
+                    break
+            else:
+                color[node] = 2
+                stack.pop()
     return errors
 
 
@@ -248,7 +288,9 @@ def latest(recs: list[dict], rtype: str, **match) -> dict | None:
 # --------------------------------------------------------------------------- state
 
 
-def goal_state(root: Path, plan: dict, gid: str, head: str) -> dict:
+def goal_state(root: Path, plan: dict, gid: str, head: str, _visiting: frozenset = frozenset()) -> dict:
+    if gid in _visiting:
+        raise GateError(f"dependency cycle involving {gid}; run `gate.py lint`")
     goal = get_goal(plan, gid)
     recs = read_receipts(root, gid)
     st = {"id": gid, "checks": "-", "manual": "-", "review": "-", "problems": []}
@@ -265,7 +307,7 @@ def goal_state(root: Path, plan: dict, gid: str, head: str) -> dict:
         return st
 
     deps_done = all(
-        goal_state(root, plan, d, head)["state"] in ("done", "dropped")
+        goal_state(root, plan, d, head, _visiting | {gid})["state"] in ("done", "dropped")
         for d in goal.get("depends", [])
     )
 
@@ -282,13 +324,25 @@ def goal_state(root: Path, plan: dict, gid: str, head: str) -> dict:
             ran = {c["id"]: c for c in rec.get("checks", [])}
             missing = [c["id"] for c in cmd_checks if c["id"] not in ran]
             failed = [cid for cid, c in ran.items() if not c.get("pass")]
+            # a receipt only proves the check as it was defined when it ran
+            redefined = [
+                c["id"]
+                for c in cmd_checks
+                if c["id"] in ran
+                and (
+                    ran[c["id"]].get("run") != c["run"]
+                    or ran[c["id"]].get("expect_exit") != c.get("expect_exit", 0)
+                )
+            ]
             if missing:
                 st["problems"].append(f"checks not in latest receipt: {', '.join(missing)}")
             if failed:
                 st["problems"].append(f"failing: {', '.join(failed)}")
+            if redefined:
+                st["problems"].append(f"check definition changed since receipt: {', '.join(redefined)}")
             if not is_fresh:
                 st["problems"].append(f"check receipt stale: {why}")
-            good = is_fresh and not missing and not failed
+            good = is_fresh and not missing and not failed and not redefined
             st["checks"] = "ok" if good else ("FAIL" if failed else "stale")
             ok &= good
 
@@ -312,10 +366,16 @@ def goal_state(root: Path, plan: dict, gid: str, head: str) -> dict:
             st["problems"].append("latest review requested changes")
         else:
             is_fresh, why = fresh(root, {"sha": rec.get("head"), "dirty": False}, goal, head)
-            st["review"] = "ok" if is_fresh else "stale"
+            # independence is re-checked here, not only when the review is recorded,
+            # so reviewing first and running checks afterwards doesn't slip through
+            authors = {r.get("actor") for r in recs if r.get("type") == "check"}
+            independent = rec.get("actor") not in authors
             if not is_fresh:
                 st["problems"].append(f"review stale: {why}")
-            ok &= is_fresh
+            if not independent:
+                st["problems"].append(f"reviewer {rec.get('actor')!r} also ran this goal's checks")
+            st["review"] = "ok" if is_fresh and independent else ("stale" if not is_fresh else "self")
+            ok &= is_fresh and independent
 
     if not deps_done:
         st["state"] = "blocked"
@@ -331,8 +391,16 @@ def goal_state(root: Path, plan: dict, gid: str, head: str) -> dict:
 # --------------------------------------------------------------------------- commands
 
 
-def require_clean(root: Path, allow_dirty: bool) -> bool:
-    dirty = dirty_paths(root)
+def _decode(data) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
+
+
+def require_clean(root: Path, allow_dirty: bool, ignore: tuple[str, ...] = ()) -> bool:
+    dirty = dirty_paths(root, ignore)
     if dirty and not allow_dirty:
         listing = "\n  ".join(dirty[:20])
         raise GateError(f"working tree is dirty; commit first (or --allow-dirty):\n  {listing}")
@@ -352,18 +420,19 @@ def run_checks(root: Path, plan: dict, gid: str, who: str, allow_dirty: bool, ti
             continue
         start = time.monotonic()
         try:
+            # bytes in, decoded with replacement: check output is untrusted and
+            # need not be UTF-8, and TimeoutExpired always carries bytes
             proc = subprocess.run(
                 ["bash", "-c", c["run"]],
                 cwd=root,
                 capture_output=True,
-                text=True,
                 timeout=c.get("timeout", timeout),
                 env={**os.environ, "GATE": "1", "GATE_GOAL": gid},
             )
-            code, output = proc.returncode, proc.stdout + proc.stderr
+            code, output = proc.returncode, _decode(proc.stdout) + _decode(proc.stderr)
         except subprocess.TimeoutExpired as exc:
             code = -1
-            output = f"TIMEOUT after {exc.timeout}s\n{exc.stdout or ''}{exc.stderr or ''}"
+            output = f"TIMEOUT after {exc.timeout}s\n{_decode(exc.stdout)}{_decode(exc.stderr)}"
         expect = c.get("expect_exit", 0)
         results.append(
             {
@@ -446,6 +515,9 @@ def validate_findings(findings: list) -> list[str]:
     if not isinstance(findings, list):
         return ["findings must be a JSON list"]
     for i, f in enumerate(findings):
+        if not isinstance(f, dict):
+            errors.append(f"#{i}: each finding must be a JSON object")
+            continue
         label = f.get("id") or f"#{i}"
         sev, res = f.get("severity"), f.get("resolution")
         if sev not in SEVERITIES:
@@ -467,7 +539,17 @@ def cmd_review(root: Path, plan: dict, args) -> int:
     goal = get_goal(plan, args.goal)
     if goal.get("review", "required") != "required":
         print(f"note: {args.goal} does not require review; recording anyway")
-    findings = json.loads(Path(args.findings).read_text()) if args.findings else []
+    findings: list = []
+    ignore: tuple[str, ...] = ()
+    if args.findings:
+        fpath = Path(args.findings).resolve()
+        try:
+            findings = json.loads(fpath.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise GateError(f"cannot read findings {args.findings}: {exc}") from exc
+        # a findings file kept in the repo must not make the tree "dirty"
+        if fpath.is_relative_to(root):
+            ignore = (fpath.relative_to(root).as_posix(),)
     errors = validate_findings(findings)
     if args.verdict not in VERDICTS:
         errors.append(f"verdict must be one of {VERDICTS}")
@@ -479,11 +561,13 @@ def cmd_review(root: Path, plan: dict, args) -> int:
         errors.append(f"reviewer {reviewer!r} also ran this goal's checks; review must be independent")
     if errors:
         raise GateError("review rejected:\n  " + "\n  ".join(errors))
-    require_clean(root, False)
+    require_clean(root, False, ignore)
     head = head_sha(root)
     if not is_ancestor(root, args.base, head):
         raise GateError(f"--base {args.base} is not an ancestor of HEAD")
     diff = _git(root, "diff", args.base, head, "--", *_pathspecs(goal)).stdout
+    if not diff:
+        raise GateError(f"diff {args.base[:10]}..HEAD over this goal's paths is empty; nothing to review")
     stat = _git(root, "diff", "--shortstat", args.base, head, "--", *_pathspecs(goal)).stdout
     rec = {
         "type": "review",

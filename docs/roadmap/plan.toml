@@ -1,0 +1,469 @@
+# hollerback rolling plan
+#
+# Read docs/roadmap/PROCESS.md before editing. Short version:
+# - Goals are small enough to finish, check and review in one sitting.
+# - Every non-draft goal has checks. `kind = "cmd"` checks run via
+#   `python3 scripts/gate.py check <goal>`; `kind = "manual"` checks need
+#   `gate.py attest` with written evidence.
+# - Goal state (todo / in-progress / ready / done) is derived from receipts in
+#   docs/roadmap/receipts/, never written here.
+# - Only active milestones are detailed. Planned milestones hold draft goals
+#   that get detailed by that milestone's G*.0 goal when it becomes active.
+# - Checks are the spec. Change a check only in a commit of its own, with the
+#   reason in the commit message, and never to make failing code pass.
+#
+# Check conventions: `run` is executed with `bash -c` from the repo root and
+# passes when its exit code equals `expect_exit` (default 0). A pytest `-k`
+# selector that matches no tests exits 5, so "write the named test" is itself
+# part of the check.
+
+[meta]
+version = 1
+updated = "2026-12-08"
+context = "docs/roadmap/README.md"
+
+# ============================================================== milestones
+
+[[milestone]]
+id = "M0"
+title = "Baseline: toolchain, gate tooling, open PR"
+status = "active"
+
+[[milestone]]
+id = "M1"
+title = "MCP-only core: remove dead goosed path, harden trust"
+status = "active"
+
+[[milestone]]
+id = "M2"
+title = "Claude Code channel: push Signal into a running session"
+status = "planned"
+
+[[milestone]]
+id = "M3"
+title = "ACP backend: hollerback drives any ACP agent"
+status = "planned"
+
+[[milestone]]
+id = "M4"
+title = "Upstream Signal adapter for Goose's gateway"
+status = "parked"
+
+# ============================================================== M0
+
+[[goal]]
+id = "G0.1"
+milestone = "M0"
+title = "Toolchain installed and baseline suite green"
+outcome = "uv is on PATH, the locked environment syncs, and the existing test suite passes, so later failures are attributable."
+review = "none"
+paths = ["src", "tests", "pyproject.toml", "uv.lock"]
+
+  [[goal.check]]
+  id = "uv"
+  desc = "uv is installed"
+  run = "uv --version"
+
+  [[goal.check]]
+  id = "sync"
+  desc = "environment syncs from the lockfile without changing it"
+  run = "uv sync --frozen"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes at baseline"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G0.2"
+milestone = "M0"
+title = "Gate tooling self-tested"
+outcome = "scripts/gate.py validates the plan, writes receipts, enforces independent review and freshness, and has its own tests."
+paths = ["scripts/gate.py", "tests/test_gate.py"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "plan.toml is valid"
+  run = "python3 scripts/gate.py lint"
+
+  [[goal.check]]
+  id = "selftest"
+  desc = "gate tool tests pass on plain python3 (no uv needed)"
+  run = "python3 -m unittest discover -s tests -p 'test_gate.py' -q"
+
+[[goal]]
+id = "G0.3"
+milestone = "M0"
+title = "Decide PR #3 (configurable signal-cli URL)"
+outcome = "PR #3 is merged or closed with a reason; if merged, the suite still passes and `hollerback doctor` uses the configured URL."
+depends = ["G0.1"]
+paths = ["src", "tests", "README.md"]
+notes = "Review base is the merge-base of the PR branch. Author of the change is external; the reviewer must still differ from whoever runs the checks."
+
+  [[goal.check]]
+  id = "tests"
+  desc = "suite passes after the decision"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "decision"
+  kind = "manual"
+  desc = "PR #3 merged (give merge sha) or closed (give link to the closing comment)"
+
+# ============================================================== M1
+
+[[goal]]
+id = "G1.0"
+milestone = "M1"
+title = "Roadmap and gate process committed"
+outcome = "docs/roadmap/{README,PROCESS}.md and plan.toml are committed, CLAUDE.md points agents at them."
+depends = ["G0.2"]
+paths = ["docs/roadmap/README.md", "docs/roadmap/PROCESS.md", "docs/roadmap/plan.toml", "CLAUDE.md"]
+review = "none"
+
+  [[goal.check]]
+  id = "lint"
+  desc = "plan valid and M1 has no drafts"
+  run = "python3 scripts/gate.py lint --no-drafts-in M1"
+
+  [[goal.check]]
+  id = "pointer"
+  desc = "CLAUDE.md tells agents where the plan and process live"
+  run = "grep -q 'docs/roadmap/PROCESS.md' CLAUDE.md"
+
+  [[goal.check]]
+  id = "owner-ok"
+  kind = "manual"
+  desc = "the owner has read the roadmap and agreed to the A -> B -> C order"
+
+[[goal]]
+id = "G1.1"
+milestone = "M1"
+title = "Remove the goosed REST client and discovery"
+outcome = "Gateway runs as Signal <-> MCP only. acp_client.py and goosed_client.py are gone; approvals.py stays as pure logic (reused in M2/M3) but is unwired. Inbound messages always go to MessageBuffer."
+depends = ["G1.0"]
+paths = ["src/hollerback", "tests"]
+notes = "Goose >= 1.42 has no goosed REST API (crate removed in block/goose#10224). Legacy goosed keys in config.yaml must load without error and log one deprecation warning."
+
+  [[goal.check]]
+  id = "files-gone"
+  desc = "dead modules and their tests are deleted"
+  run = "test ! -e src/hollerback/acp_client.py && test ! -e src/hollerback/goosed_client.py && test ! -e tests/test_acp_client.py && test ! -e tests/test_goosed_discovery.py"
+
+  [[goal.check]]
+  id = "no-rest-calls"
+  desc = "no goosed REST endpoints or discovery left in src or tests"
+  run = '''! grep -rnE '/agent/(start|update_provider)|"/reply"|discover_goosed|X-Secret-Key' src tests'''
+
+  [[goal.check]]
+  id = "no-goosed-refs"
+  desc = "the word goosed appears only in config.py (legacy-key handling)"
+  run = "! grep -rniE 'goosed' src/hollerback --include='*.py' --exclude=config.py"
+
+  [[goal.check]]
+  id = "legacy-config"
+  desc = "a config.yaml with old goosed keys still loads (test named *legacy_goosed*)"
+  run = "uv run pytest -q -k legacy_goosed"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "cli"
+  desc = "CLI imports and doctor runs without goosed checks"
+  run = "uv run hollerback --help >/dev/null && ! uv run hollerback doctor 2>&1 | grep -qi goosed"
+
+  [[goal.check]]
+  id = "smoke"
+  kind = "manual"
+  desc = "live on the gateway host: a paired phone sends a message, get_messages returns it, send_signal_message delivers a reply; paste log lines and timestamps"
+
+[[goal]]
+id = "G1.2"
+milestone = "M1"
+title = "Contacts come from the pairing store (issue #1, item 2)"
+outcome = "list_signal_contacts and send_signal_message's recipient check read PairingStore approvals, not sessions.json. Deleting sessions.json no longer removes contacts."
+depends = ["G1.1"]
+paths = ["src/hollerback/mcp_server.py", "src/hollerback/pairing.py", "src/hollerback/gateway.py", "tests"]
+
+  [[goal.check]]
+  id = "contacts-test"
+  desc = "test *contacts_from_pairing*: approved sender listed with no session map present"
+  run = "uv run pytest -q tests/test_mcp_server.py -k contacts_from_pairing"
+
+  [[goal.check]]
+  id = "send-gate-test"
+  desc = "test *send_requires_pairing*: send to an unpaired number is refused, paired is allowed"
+  run = "uv run pytest -q tests/test_mcp_server.py -k send_requires_pairing"
+
+  [[goal.check]]
+  id = "no-session-map"
+  desc = "mcp_server.py no longer reads the session map"
+  run = "! grep -n 'session_map' src/hollerback/mcp_server.py"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G1.3"
+milestone = "M1"
+title = "Live status in get_signal_identity (issue #1, item 1)"
+outcome = "get_signal_identity reports signal-cli stream state at call time (connected, last_event_ts, buffered count) instead of a value captured at startup. goosed_connected is removed from the output schema."
+depends = ["G1.1"]
+paths = ["src/hollerback/mcp_server.py", "src/hollerback/gateway.py", "src/hollerback/signal_client.py", "tests"]
+
+  [[goal.check]]
+  id = "live-test"
+  desc = "test *identity_live*: status flips when the stream disconnects, without rebuilding the server"
+  run = "uv run pytest -q tests/test_mcp_server.py -k identity_live"
+
+  [[goal.check]]
+  id = "schema"
+  desc = "goosed_connected is gone from the MCP output schema"
+  run = "! grep -n 'goosed_connected' src/hollerback/mcp_server.py"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G1.4"
+milestone = "M1"
+title = "Validate goosed sessions at startup (issue #1, item 3)"
+outcome = "n/a"
+dropped = "goosed sessions no longer exist after G1.1; session validation returns as part of M3 (ACP session/list)."
+
+[[goal]]
+id = "G1.5"
+milestone = "M1"
+title = "Key trust on Signal ACI, not phone number"
+outcome = "IncomingMessage carries sender_aci (envelope sourceUuid) and sender_number. Pairing approvals, the message buffer and send checks key on ACI. Existing phone-keyed approvals migrate on the first message from that number (rekey, log once) and are never silently dropped."
+depends = ["G1.2"]
+paths = ["src/hollerback", "tests"]
+notes = "Phone numbers get reassigned; ACI is stable. Pairing becomes the security boundary for M2 permission relay, so it must not be number-based."
+
+  [[goal.check]]
+  id = "parse-test"
+  desc = "test *aci*: signal_client extracts sourceUuid; envelope without it is rejected with a log line"
+  run = "uv run pytest -q -k aci"
+
+  [[goal.check]]
+  id = "migrate-test"
+  desc = "test *migrate_number_to_aci*: a phone-keyed approval is rekeyed on first contact and persisted"
+  run = "uv run pytest -q tests/test_pairing.py -k migrate_number_to_aci"
+
+  [[goal.check]]
+  id = "spoof-test"
+  desc = "test *number_reassigned*: same number with a different ACI is NOT treated as paired"
+  run = "uv run pytest -q tests/test_pairing.py -k number_reassigned"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live-migration"
+  kind = "manual"
+  desc = "on the gateway host, an already-paired phone keeps working after upgrade and pairing.json shows its ACI; paste the before/after entries with numbers redacted"
+
+[[goal]]
+id = "G1.6"
+milestone = "M1"
+title = "Docs match the MCP-only reality"
+outcome = "README, CLAUDE.md and HANDOFF_REPORT.md describe hollerback as a Signal MCP server with the M2/M3 roadmap; goosed setup steps are removed; pyproject description no longer says 'for your local Goose agent'."
+depends = ["G1.1", "G1.2", "G1.3", "G1.5"]
+paths = ["README.md", "CLAUDE.md", "HANDOFF_REPORT.md", "pyproject.toml"]
+
+  [[goal.check]]
+  id = "no-goosed-api"
+  desc = "no instructions for the removed goosed API remain"
+  run = "! grep -nE 'POST /agent/start|X-Secret-Key|GOOSE_PORT' README.md CLAUDE.md"
+
+  [[goal.check]]
+  id = "description"
+  desc = "package description updated"
+  run = "! grep -q 'local Goose agent' pyproject.toml"
+
+  [[goal.check]]
+  id = "roadmap-link"
+  desc = "README links the roadmap"
+  run = "grep -q 'docs/roadmap' README.md"
+
+[[goal]]
+id = "G1.GATE"
+milestone = "M1"
+title = "M1 exit gate"
+outcome = "Every M1 goal is closed, a full regression sweep passes at one commit, and 0.2.0 is ready to publish."
+depends = ["G1.1", "G1.2", "G1.3", "G1.5", "G1.6"]
+paths = ["src", "tests", "pyproject.toml"]
+
+  [[goal.check]]
+  id = "verify"
+  desc = "all other M1 goals closed and none regressed"
+  run = "python3 scripts/gate.py verify --milestone M1 --exclude G1.GATE"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "version"
+  desc = "version bumped for the breaking change"
+  run = "grep -q '^version = \"0.2.0\"' pyproject.toml"
+
+  [[goal.check]]
+  id = "build"
+  desc = "sdist and wheel build"
+  run = "uv build --out-dir \"$(mktemp -d)\""
+
+  [[goal.check]]
+  id = "roll"
+  kind = "manual"
+  desc = "M2 has been rolled: G2.0 detailed the M2 goals and M2 is marked active"
+
+# ============================================================== M2 (draft)
+
+[[goal]]
+id = "G2.0"
+milestone = "M2"
+title = "Detail M2"
+outcome = "M2 draft goals are rewritten with concrete checks against the then-current Claude Code channels contract; spike findings from G2.1 folded in."
+draft = true
+
+[[goal]]
+id = "G2.1"
+milestone = "M2"
+title = "Spike: minimal stdio channel in a real Claude Code session"
+outcome = "A throwaway stdio MCP server declaring experimental['claude/channel'] pushes a fixed notifications/claude/channel event that appears in a live session started with --dangerously-load-development-channels. Records the Claude Code version and any contract drift."
+draft = true
+
+[[goal]]
+id = "G2.2"
+milestone = "M2"
+title = "Daemon exposes an authenticated local inbound stream"
+outcome = "The hollerback daemon streams inbound messages from paired senders only (SSE on the MCP port, Bearer agent key). Unpaired senders never reach the stream."
+draft = true
+
+[[goal]]
+id = "G2.3"
+milestone = "M2"
+title = "`hollerback channel` stdio command"
+outcome = "Claude Code spawns `hollerback channel`; it subscribes to the daemon stream and emits notifications/claude/channel with meta keys chat_id, sender_name, sender_aci (letters/digits/underscores only). Sender re-checked against pairing in the shim."
+draft = true
+
+[[goal]]
+id = "G2.4"
+milestone = "M2"
+title = "Channel reply tool"
+outcome = "A `reply` tool (chat_id, text) sends through the daemon and the existing signal_lint contract."
+draft = true
+
+[[goal]]
+id = "G2.5"
+milestone = "M2"
+title = "Permission relay"
+outcome = "With experimental['claude/channel/permission'], permission_request events go to the owner's Signal; 'yes <id>' / 'no <id>' from the owner's ACI becomes notifications/claude/channel/permission. Non-owner replies are ignored. Built on approvals.py."
+draft = true
+
+[[goal]]
+id = "G2.6"
+milestone = "M2"
+title = "Setup and docs for Claude Code"
+outcome = "`hollerback setup` prints the .mcp.json entry and launch command; README covers the research-preview limits (dev flag, interactive only, session must be running)."
+draft = true
+
+[[goal]]
+id = "G2.GATE"
+milestone = "M2"
+title = "M2 exit gate"
+outcome = "All M2 goals closed, live end-to-end evidence (inbound, reply, permission allow and deny), M3 rolled."
+draft = true
+
+# ============================================================== M3 (draft)
+
+[[goal]]
+id = "G3.0"
+milestone = "M3"
+title = "Detail M3 and choose the ACP client library"
+outcome = "Decision record docs/roadmap/decisions/acp-client.md compares the Python ACP SDK with a hand-rolled JSON-RPC client; M3 goals get concrete checks."
+draft = true
+
+[[goal]]
+id = "G3.1"
+milestone = "M3"
+title = "AgentBackend interface and a fake backend"
+outcome = "Gateway routes paired conversations to an AgentBackend (new/load session, prompt, cancel, permission callback). A fake backend drives the gateway tests."
+draft = true
+
+[[goal]]
+id = "G3.2"
+milestone = "M3"
+title = "stdio ACP backend: claude-agent-acp"
+outcome = "hollerback spawns an ACP agent over stdio (first target claude-agent-acp), maps one Signal conversation to one ACP session, aggregates session/update chunks into one Signal reply."
+draft = true
+
+[[goal]]
+id = "G3.3"
+milestone = "M3"
+title = "session/request_permission over Signal"
+outcome = "Agent permission requests are answered from Signal through approvals.py, owner-only, with timeout -> deny."
+draft = true
+
+[[goal]]
+id = "G3.4"
+milestone = "M3"
+title = "HTTP/WS ACP backend: goose serve"
+outcome = "hollerback connects to `goose serve` at /acp with X-Secret-Key, either a configured URL+secret or a discovered Desktop-spawned server (process `goose` with arg `serve`, secret from its environ, same UID only)."
+draft = true
+
+[[goal]]
+id = "G3.5"
+milestone = "M3"
+title = "Shared backend with Goose Desktop"
+outcome = "Documented and verified: hollerback runs `goose serve` under systemd and Desktop attaches via GOOSE_EXTERNAL_BACKEND, so Signal sessions show in Desktop's session list."
+draft = true
+
+[[goal]]
+id = "G3.6"
+milestone = "M3"
+title = "Session persistence via session/list and session/load"
+outcome = "On restart, mapped sessions are validated against the agent's session/list and resumed with session/load; stale entries pruned."
+draft = true
+
+[[goal]]
+id = "G3.GATE"
+milestone = "M3"
+title = "M3 exit gate"
+outcome = "All M3 goals closed, live evidence against claude-agent-acp and goose serve, 0.3.0 built."
+draft = true
+
+# ============================================================== M4 (parked)
+
+[[goal]]
+id = "G4.1"
+milestone = "M4"
+title = "Signal adapter for Goose's built-in gateway"
+outcome = "Implement goose::gateway::Gateway for Signal (via signal-cli) upstream. Parked: Goose-only, does not serve the multi-harness goal. Revisit if M3 stalls."
+draft = true
+
+# ============================================================== backlog
+# Not scheduled. Promote into a milestone when rolling the plan.
+
+[[backlog]]
+title = "Persist the inbound message buffer across restarts"
+
+[[backlog]]
+title = "Audit log of every agent send and every approval decision"
+
+[[backlog]]
+title = "Per-agent scoping: which MCP agent keys may message which contacts"
+
+[[backlog]]
+title = "Report Signal safety-number changes for paired contacts and require re-approval"

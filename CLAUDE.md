@@ -6,6 +6,18 @@ A Python service bridging Signal Messenger to AI agents via MCP. Signal conversa
 
 This is a proof-of-concept prototype.
 
+## Roadmap and gates (read first)
+
+Work is planned as small goals with measurable checks in `docs/roadmap/plan.toml`.
+Follow `docs/roadmap/PROCESS.md`: run `python3 scripts/gate.py next` to pick a
+goal, treat its checks as the spec, record check/attest/review receipts with
+`scripts/gate.py`, and close the goal only when the gate passes. Reviews must
+come from a different agent or person than the implementer.
+
+**The goosed notes below are historical.** goosed's REST API was removed in
+Goose 1.42 (July 2026); `docs/roadmap/README.md` explains what replaced it and
+why M1 removes hollerback's goosed client.
+
 ## Key findings (read before modifying)
 
 Full goosed API contract: `docs/acp-findings.md`. Critical points:

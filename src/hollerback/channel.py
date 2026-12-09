@@ -49,6 +49,24 @@ INSTRUCTIONS = (
 )
 
 
+REPLY_TOOL = {
+    "name": "reply",
+    "description": (
+        "Reply to a Signal conversation that reached you through this channel. "
+        "Pass the chat_id from the <channel> tag. Signal shows plain text only: "
+        "no headings, code fences, bullet lists or [text](url) links; such "
+        "messages are rejected with an explanation so you can rewrite them."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "chat_id": {"type": "string", "description": "chat_id from the <channel> tag"},
+            "text": {"type": "string", "description": "the message, as plain text"},
+        },
+        "required": ["chat_id", "text"],
+    },
+}
+
+
 def negotiate(requested: str | None) -> str:
     """Use the client's revision if it is older than ours, else ours. Never 2026-07-28."""
     if isinstance(requested, str) and requested < CHANNEL_PROTOCOL:
@@ -173,7 +191,7 @@ class Channel:
             requested = params.get("protocolVersion")
             return [{"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": negotiate(requested),
-                "capabilities": {"experimental": {"claude/channel": {}}},
+                "capabilities": {"experimental": {"claude/channel": {}}, "tools": {}},
                 "serverInfo": {"name": "hollerback", "version": _version()},
                 "instructions": INSTRUCTIONS,
             }}]
@@ -182,12 +200,46 @@ class Channel:
             return []
         if method == "ping":
             return [{"jsonrpc": "2.0", "id": mid, "result": {}}]
+        if method == "tools/list":
+            return [{"jsonrpc": "2.0", "id": mid, "result": {"tools": [REPLY_TOOL]}}]
         if mid is not None:
             # includes server/discover: refusing it makes Claude Code fall back
             # to initialize (G2.1 finding 1)
             return [{"jsonrpc": "2.0", "id": mid,
                      "error": {"code": -32601, "message": f"method not found: {method}"}}]
         return []
+
+    async def handle_async(self, msg: dict) -> list[dict]:
+        """handle(), plus tools/call, which needs the network."""
+        if msg.get("method") == "tools/call" and msg.get("id") is not None:
+            return [await self._call_tool(msg)]
+        return self.handle(msg)
+
+    async def _call_tool(self, msg: dict) -> dict:
+        mid = msg.get("id")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if params.get("name") != "reply":
+            return {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32602, "message": f"unknown tool: {params.get('name')!r}"}}
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        chat_id, text = args.get("chat_id"), args.get("text")
+        if not isinstance(chat_id, str) or not isinstance(text, str):
+            return _tool_result(mid, "reply needs string chat_id and text", error=True)
+        url = self._events_url.rsplit("/events", 1)[0] + "/send"
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                r = await client.post(url, json={"phone_number": chat_id, "message": text},
+                                      headers={"Authorization": f"Bearer {self._key}"})
+        except httpx.HTTPError as e:
+            log.warning("reply: gateway unreachable: %s", type(e).__name__)
+            return _tool_result(mid, "cannot reach the hollerback gateway; is `hollerback start` running?",
+                                error=True)
+        if r.status_code != 200:
+            return _tool_result(mid, f"the hollerback gateway returned HTTP {r.status_code}", error=True)
+        result = r.json()
+        if result.get("success"):
+            return _tool_result(mid, "sent")
+        return _tool_result(mid, str(result.get("error") or "send failed"), error=True)
 
     # ── gateway /events side ────────────────────────────────────────────────
 
@@ -293,6 +345,11 @@ class Channel:
             self._conn.cancel()
 
 
+def _tool_result(mid, text: str, error: bool = False) -> dict:
+    return {"jsonrpc": "2.0", "id": mid,
+            "result": {"content": [{"type": "text", "text": text}], "isError": error}}
+
+
 def _version() -> str:
     try:
         from importlib.metadata import version
@@ -332,6 +389,7 @@ async def serve_stdio(channel: Channel) -> None:
 
     threading.Thread(target=reader, name="stdin", daemon=True).start()
     events: asyncio.Task | None = None
+    calls: set[asyncio.Task] = set()  # in-flight tool calls (strong refs)
     try:
         while True:
             line = await lines.get()
@@ -347,6 +405,12 @@ async def serve_stdio(channel: Channel) -> None:
                 continue
             if not isinstance(msg, dict):
                 continue
+            if msg.get("method") == "tools/call":
+                # network-bound: answer when done, keep serving other requests
+                task = asyncio.create_task(_answer_async(channel, msg))
+                calls.add(task)
+                task.add_done_callback(calls.discard)
+                continue
             try:
                 responses = channel.handle(msg)
             except Exception:
@@ -360,9 +424,22 @@ async def serve_stdio(channel: Channel) -> None:
             if channel.initialized and events is None:
                 events = asyncio.create_task(channel.run_events())
     finally:
+        if calls:  # let replies in flight finish before exiting
+            await asyncio.wait(calls, timeout=35)
         channel.stop()
         if events is not None:
             await asyncio.gather(events, return_exceptions=True)
+
+
+async def _answer_async(channel: Channel, msg: dict) -> None:
+    try:
+        responses = await channel.handle_async(msg)
+    except Exception:
+        log.exception("error handling a tool call")
+        responses = [{"jsonrpc": "2.0", "id": msg.get("id"),
+                      "error": {"code": -32603, "message": "internal error"}}]
+    for resp in responses:
+        channel._write(resp)
 
 
 _stdout_lock = threading.Lock()

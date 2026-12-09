@@ -242,6 +242,12 @@ def build_mcp_server(
 
     @mcp.tool(description=send_description)
     async def send_signal_message(phone_number: str, message: str) -> SendResult:
+        return await _send(phone_number, message)
+
+    async def _send(phone_number: str, message: str) -> SendResult:
+        """The one send path: MCP send_signal_message and POST /send (the
+        channel's reply tool) both use it, so trust, recipient resolution and
+        the plain-text contract can't drift apart."""
         lint_error = detect_structural_markdown(message)
         if lint_error is not None:
             log.info("MCP send_signal_message rejected: %s", lint_error)
@@ -281,6 +287,37 @@ def build_mcp_server(
     from mcp.server.transport_security import TransportSecurityMiddleware
     _transport_security = TransportSecurityMiddleware(mcp.settings.transport_security)
 
+    async def _refuse(request):
+        """Host/Origin check (as FastMCP does for /mcp), then the agent key.
+        Returns an error response, or None if the request may proceed."""
+        from starlette.responses import JSONResponse
+        rejected = await _transport_security.validate_request(request, is_post=request.method == "POST")
+        if rejected is not None:
+            return rejected
+        auth = request.headers.get("authorization", "")
+        token = auth[7:] if auth.lower().startswith("bearer ") else ""
+        if not token or await token_verifier.verify_token(token) is None:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return None
+
+    @mcp.custom_route("/send", methods=["POST"])
+    async def send_route(request):
+        """POST {"phone_number": <number or aci>, "message": str} -> SendResult.
+        Same rules as send_signal_message; used by the channel's reply tool."""
+        from starlette.responses import JSONResponse
+        refused = await _refuse(request)
+        if refused is not None:
+            return refused
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"success": False, "error": "body must be JSON"}, status_code=400)
+        if (not isinstance(body, dict) or not isinstance(body.get("phone_number"), str)
+                or not isinstance(body.get("message"), str)):
+            return JSONResponse({"success": False, "error": "need string phone_number and message"},
+                                status_code=400)
+        return JSONResponse(await _send(body["phone_number"], body["message"]))
+
     @mcp.custom_route("/events", methods=["GET"])
     async def inbound_events(request):
         """Server-sent events: one `message` event per inbound message from a
@@ -294,14 +331,9 @@ def build_mcp_server(
         from starlette.responses import JSONResponse, StreamingResponse
 
         # same Host/Origin (DNS-rebinding) check FastMCP applies to /mcp
-        rejected = await _transport_security.validate_request(request)
-        if rejected is not None:
-            return rejected
-
-        auth = request.headers.get("authorization", "")
-        token = auth[7:] if auth.lower().startswith("bearer ") else ""
-        if not token or await token_verifier.verify_token(token) is None:
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        refused = await _refuse(request)
+        if refused is not None:
+            return refused
 
         # Resume point. Default is live-only: a fresh connection gets new
         # messages, not the whole buffer. Last-Event-ID ("<epoch>-<seq>", what a

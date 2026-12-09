@@ -351,6 +351,12 @@ def _agent(ag: dict) -> AgentConfig:
     if cwd is not None and not isinstance(cwd, str):
         raise ValueError(f"agent.cwd must be a path, got {cwd!r}")
     mode = ag.get("permission_mode")
+    if backend == "acp-goose" and mode == "default":
+        # configs saved before acp-goose existed wrote claude-agent-acp's mode name
+        logging.getLogger(__name__).warning(
+            "agent.permission_mode 'default' is claude-agent-acp's mode; goose serve has none, "
+            "so its own prompting mode ('approve') is used. Remove the setting to silence this.")
+        mode = None
     if mode is not None and (not isinstance(mode, str) or not mode):
         raise ValueError(f"agent.permission_mode must be a mode name, got {mode!r}")
     timeout = ag.get("permission_timeout", 300)

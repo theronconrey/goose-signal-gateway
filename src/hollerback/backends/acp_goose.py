@@ -22,6 +22,7 @@ from .acp_stdio import AcpStdioBackend, _Client
 log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 3284
+CONNECTION_POLL = 0.25
 # goose serve 1.62 offers modes auto (never asks), approve and smart_approve;
 # approve asks before every tool, so requests reach the owner's phone
 GOOSE_PERMISSION_MODE = "approve"
@@ -79,14 +80,76 @@ class AcpGooseBackend(AcpStdioBackend):
         stack.push_async_callback(transport.close)
         conn = connect_to_agent(_Client(self), transport)
         stack.push_async_callback(conn.close)
-        # a dropped connection shows up as ConnectionError on the next request,
-        # which marks this event and starts a new connection on the next turn
-        return conn, None, asyncio.Event()
+        # notice a dropped connection while idle, so the next turn reconnects
+        # before sending instead of failing (goose serve restarts with Desktop)
+        exited = asyncio.Event()
+        self._watch = [asyncio.create_task(self._watch_connection(conn, exited))]
+        return conn, None, exited
+
+    async def _watch_connection(self, conn, exited: asyncio.Event) -> None:
+        inner = getattr(conn, "_conn", None)
+        while not (getattr(inner, "_disconnected", False) or getattr(inner, "_closed", False)):
+            await asyncio.sleep(CONNECTION_POLL)
+        exited.set()
+        log.warning("Connection to %s closed", self._target_url)
+
+
+def _listening_inodes(proc_root: Path, port: int) -> set[str]:
+    """Socket inodes listening on `port` (TCP, IPv4 or IPv6)."""
+    inodes: set[str] = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = (proc_root / "net" / name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            f = line.split()
+            if len(f) > 9 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:
+                inodes.add(f[9])
+    return inodes
+
+
+def _owns_socket(entry: Path, inodes: set[str]) -> bool:
+    try:
+        fds = list((entry / "fd").iterdir())
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            link = os.readlink(fd)
+        except OSError:
+            continue
+        if link.startswith("socket:[") and link[8:-1] in inodes:
+            return True
+    return False
+
+
+def _subcommand(argv: list[str]) -> str | None:
+    for arg in argv[1:]:
+        if not arg.startswith("-"):
+            return arg
+    return None
+
+
+def _option(argv: list[str], flag: str) -> str | None:
+    for i, arg in enumerate(argv):
+        if arg == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(flag + "="):
+            return arg.split("=", 1)[1]
+    return None
 
 
 def discover_goose_serve(proc_root: Path = Path("/proc"), uid: int | None = None) -> tuple[str, str | None] | None:
-    """(ws url, secret) of a `goose serve` run by this user, or None."""
+    """(ws url, secret) of a `goose serve` run by this user, or None.
+
+    A candidate must be a process named goose whose subcommand is serve, owned
+    by this user, and must itself hold the socket listening on its port, so
+    the secret is never sent to some other process on that port. With several,
+    Goose Desktop's (--platform desktop) is preferred, then the lowest pid.
+    """
     uid = os.getuid() if uid is None else uid
+    found = []
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -96,30 +159,26 @@ def discover_goose_serve(proc_root: Path = Path("/proc"), uid: int | None = None
             argv = [a.decode(errors="replace") for a in (entry / "cmdline").read_bytes().split(b"\0") if a]
         except OSError:
             continue
-        if len(argv) < 2 or Path(argv[0]).name != "goose" or "serve" not in argv[1:]:
+        if not argv or Path(argv[0]).name != "goose" or _subcommand(argv) != "serve":
             continue
-        host, port, tls = "127.0.0.1", DEFAULT_PORT, "--tls" in argv
-        for i, arg in enumerate(argv):
-            for flag in ("--host", "--port"):
-                value = None
-                if arg == flag and i + 1 < len(argv):
-                    value = argv[i + 1]
-                elif arg.startswith(flag + "="):
-                    value = arg.split("=", 1)[1]
-                if value is None:
-                    continue
-                if flag == "--host":
-                    host = value
-                elif value.isdigit():
-                    port = int(value)
-        secret = None
-        try:
-            for var in (entry / "environ").read_bytes().split(b"\0"):
-                if var.startswith(SECRET_ENV.encode() + b"="):
-                    secret = var.split(b"=", 1)[1].decode()
-        except OSError:
-            pass
-        scheme = "wss" if tls else "ws"
-        bracketed = f"[{host}]" if ":" in host else host
-        return f"{scheme}://{bracketed}:{port}/acp", secret
-    return None
+        port_arg = _option(argv, "--port")
+        port = int(port_arg) if port_arg and port_arg.isdigit() else DEFAULT_PORT
+        if not _owns_socket(entry, _listening_inodes(proc_root, port)):
+            log.info("goose serve (pid %s) doesn't hold the socket on port %d; skipping it", entry.name, port)
+            continue
+        host = _option(argv, "--host") or "127.0.0.1"
+        desktop = _option(argv, "--platform") == "desktop"
+        found.append((not desktop, int(entry.name), entry, host, port, "--tls" in argv))
+    if not found:
+        return None
+    _, _, entry, host, port, tls = min(found)
+    secret = None
+    try:
+        for var in (entry / "environ").read_bytes().split(b"\0"):
+            if var.startswith(SECRET_ENV.encode() + b"="):
+                secret = var.split(b"=", 1)[1].decode()
+    except OSError:
+        pass
+    scheme = "wss" if tls else "ws"
+    bracketed = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{bracketed}:{port}/acp", secret

@@ -52,6 +52,19 @@ class AgentExited(RuntimeError):
     pass
 
 
+def _connection_errors() -> tuple[type[BaseException], ...]:
+    errors: list[type[BaseException]] = [ConnectionError]
+    try:  # the WebSocket transport (acp-goose) raises its own close error
+        from websockets.exceptions import ConnectionClosed
+        errors.append(ConnectionClosed)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+CONNECTION_ERRORS = _connection_errors()
+
+
 class PermissionModeError(RuntimeError):
     """The session can't be put in a mode that asks before using tools."""
 
@@ -221,7 +234,7 @@ class AcpStdioBackend:
                     await self._set_mode(conn, resp)
                     sid = resp.session_id
                     await self._remember(conversation, sid)
-            except ConnectionError as e:
+            except CONNECTION_ERRORS as e:
                 exited.set()  # this connection's agent; the next turn starts a new one
                 raise AgentExited("the connection to the agent closed") from e
             self._sessions[conversation] = sid
@@ -250,7 +263,7 @@ class AcpStdioBackend:
                 raise AgentExited("the agent process exited during the turn")
             try:
                 resp = turn.result()
-            except ConnectionError as e:
+            except CONNECTION_ERRORS as e:
                 exited.set()  # the stream is gone; the next turn starts a new process
                 raise AgentExited("the connection to the agent closed during the turn") from e
         finally:
@@ -324,7 +337,7 @@ class AcpStdioBackend:
             else:
                 call = conn.load_session(cwd=self._cwd, session_id=stored)
             resp = await asyncio.wait_for(call, REOPEN_TIMEOUT)
-        except ConnectionError:
+        except CONNECTION_ERRORS:
             raise
         except RequestError as e:
             if e.code == _NOT_FOUND:
@@ -336,7 +349,7 @@ class AcpStdioBackend:
             return await self._reopen_failed(conversation, stored, e)
         try:
             await self._set_mode(conn, SimpleNamespace(session_id=stored, modes=getattr(resp, "modes", None)))
-        except ConnectionError:
+        except CONNECTION_ERRORS:
             raise
         except Exception as e:
             # fail closed for this session, but don't block the conversation:

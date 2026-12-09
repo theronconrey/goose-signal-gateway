@@ -23,7 +23,7 @@ import httpx
 log = logging.getLogger(__name__)
 
 
-RPC_TIMEOUT = httpx.Timeout(20.0)
+RPC_TIMEOUT = httpx.Timeout(25.0)  # below the channel's 30s reply timeout
 
 
 def signal_cli_url(host: str, port: int, path: str) -> str:

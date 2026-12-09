@@ -259,3 +259,44 @@ def test_reply_through_the_real_stdio_loop(tmp_path):
     out = [json.loads(l) for l in proc.stdout.splitlines()]
     assert [o["id"] for o in out] == [2, 1]          # ping wasn't blocked by the slow send
     assert out[1]["result"] == {"content": [{"type": "text", "text": "sent"}], "isError": False}
+
+
+# ── G2.4 round 2: the gateway side of a slow send ───────────────────────────
+
+async def test_gateway_send_timeout_says_may_have_been_delivered(tmp_path, monkeypatch):
+    # F4: a real SignalClient against a stub signal-cli that is slower than
+    # the RPC timeout: the agent must not get a bare failure
+    import hollerback.signal_client as sc
+    from hollerback.message_buffer import MessageBuffer
+    from hollerback.trust import TrustPolicy
+    stub = _StubGateway(b'{"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1}}', delay=1.0)
+    monkeypatch.setattr(sc, "RPC_TIMEOUT", httpx.Timeout(0.3))
+    client = sc.SignalClient("+10000000000", host="127.0.0.1", port=stub.port)
+    try:
+        mcp = build_mcp_server(signal_account="+10000000000", trust=TrustPolicy("open", allowed_users=["+15550001111"]),
+                               signal_client=client, message_buffer=MessageBuffer(), agents=[("t", KEY)],
+                               host="127.0.0.1", port=0)
+        result = await mcp.call_tool("send_signal_message", {"phone_number": "+15550001111", "message": "hi"})
+        out = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+    finally:
+        await client.close()
+        stub.close()
+    assert out["success"] is False
+    assert "may still have been delivered" in out["error"]
+
+
+async def test_gateway_send_error_is_never_empty(tmp_path):
+    from hollerback.message_buffer import MessageBuffer
+    from hollerback.trust import TrustPolicy
+
+    class Blank(Exception):
+        def __str__(self):
+            return ""
+
+    signal = MagicMock(send=AsyncMock(side_effect=Blank()), status=StreamStatus())
+    mcp = build_mcp_server(signal_account="+10000000000", trust=TrustPolicy("open", allowed_users=["+15550001111"]),
+                           signal_client=signal, message_buffer=MessageBuffer(), agents=[("t", KEY)],
+                           host="127.0.0.1", port=0)
+    result = await mcp.call_tool("send_signal_message", {"phone_number": "+15550001111", "message": "hi"})
+    out = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+    assert out["success"] is False and out["error"] == "Blank"

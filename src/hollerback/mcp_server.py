@@ -26,6 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TypedDict
 
+import httpx
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
@@ -280,9 +281,16 @@ def build_mcp_server(
             await signal_client.send(target, message)
             log.info("MCP → Signal %s: %r", contact["number"] or target, message[:80])
             return {"success": True, "error": None}
+        except httpx.TimeoutException:
+            # signal-cli may still deliver it: say so, so the agent doesn't
+            # blindly retry and send a duplicate
+            log.warning("signal-cli did not confirm a send in time")
+            return {"success": False, "error": (
+                "signal-cli did not confirm the send in time; the message may still have "
+                "been delivered, so check before sending it again")}
         except Exception as e:
             log.error("MCP send_signal_message failed: %s", e)
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": str(e) or type(e).__name__}
 
     from mcp.server.transport_security import TransportSecurityMiddleware
     _transport_security = TransportSecurityMiddleware(mcp.settings.transport_security)

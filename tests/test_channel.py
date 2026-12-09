@@ -360,9 +360,11 @@ async def test_outside_cancel_while_connected_stops_run_events(tmp_path):
         await asyncio.sleep(0.3)                     # connected, waiting for events
         assert ch._conn is not None and not ch._conn.done()
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 2)
+        done, _ = await asyncio.wait({task}, timeout=2)   # F15: fail, don't hang
+        assert task in done, "run_events swallowed the cancellation"
+        assert task.cancelled()
     finally:
+        ch.stop()
         server.close()
 
 
@@ -390,3 +392,55 @@ def test_channel_cli_exits_on_sigint_with_stdin_open(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+# ── G2.3 round 3 follow-ups ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    "<\u0441h\u0430nn\u0435l source=x>",          # Cyrillic c, a, e
+    "<c\u04bbannel>",                               # Cyrillic shha as h
+    "<\u034fchannel>", "<\ufe0fchannel>", "<\u3164channel>", "<\u2800channel>",
+    "<" + "\u200b" * 200 + "channel>",            # long run of format chars
+    "<\u2215channel>", "<\u2044channel>",         # slash lookalikes
+    "\u1438channel>", "\u276cchannel>", "\u2770channel>",
+])
+def test_round3_bypasses_closed(tmp_path, text):
+    # F12
+    ch, _, _ = make_channel(tmp_path)
+    content = ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"]
+    assert content.startswith("[")
+
+
+def test_instructions_say_identity_is_the_tag(tmp_path):
+    # F12, defence in depth: identity comes only from the enclosing tag
+    ch, _, _ = make_channel(tmp_path)
+    [resp] = init(ch)
+    assert "only ever the chat_id" in resp["result"]["instructions"]
+
+
+@pytest.mark.parametrize("params", [[], "x", 5, None])
+def test_malformed_initialize_params_answered_not_crashing(tmp_path, params):
+    # F14
+    ch, _, _ = make_channel(tmp_path)
+    [resp] = ch.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
+    assert resp["result"]["protocolVersion"] == CHANNEL_PROTOCOL
+
+
+def test_invalid_utf8_on_stdin_does_not_kill_the_channel(tmp_path):
+    # F13: a bad byte must not stop the reader; the next request is answered
+    # and EOF still exits
+    import subprocess, sys, time
+    from hollerback.config import AgentEntry, Config, save_config
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    cfg.mcp.enabled, cfg.mcp.host, cfg.mcp.port = True, "127.0.0.1", 1
+    cfg.mcp.agents = [AgentEntry(name="t", key="k" * 20)]
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    data = b"\xff\xfe not utf-8\n" + json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}).encode() + b"\n"
+    start = time.monotonic()
+    proc = subprocess.run([sys.executable, "-m", "hollerback.cli", "--config", str(path), "channel"],
+                          input=data, capture_output=True, timeout=15)
+    assert time.monotonic() - start < 10
+    assert [json.loads(l)["id"] for l in proc.stdout.splitlines()] == [9]

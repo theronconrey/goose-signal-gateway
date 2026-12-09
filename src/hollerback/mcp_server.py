@@ -152,8 +152,10 @@ def build_mcp_server(
         entry and a paired account share a number, prefer the paired account,
         whose ACI pins the actual person."""
         matches = [c for c in contacts if identifier in (c["number"], c["aci"])]
-        matches.sort(key=lambda c: c["aci"] is None)
-        return matches[0] if matches else None
+        paired = [c for c in matches if c["aci"]]
+        if len({c["aci"] for c in paired}) > 1:
+            return None  # ambiguous number: the caller must use the aci
+        return (paired or matches or [None])[0]
 
     @mcp.tool()
     async def get_signal_identity() -> Identity:

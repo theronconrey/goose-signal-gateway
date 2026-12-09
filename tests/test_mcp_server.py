@@ -216,3 +216,26 @@ async def test_contacts_do_not_block_event_loop_on_pairing_lock(tmp_path):
         assert await asyncio.wait_for(call, 5) == [("+2222", "pairing")]
     finally:
         holder.wait(5)
+
+
+async def test_send_to_ambiguous_number_refused(tmp_path):
+    # G1.5 review F2: two paired accounts stored with the same number
+    import json as _json
+    path = tmp_path / "pairing.json"
+    path.write_text(_json.dumps({"approved": [{"aci": "aci-A", "number": "+2222"},
+                                              {"aci": "aci-B", "number": "+2222"}], "pending": []}))
+    trust = TrustPolicy("pairing", pairing=PairingStore(path))
+    mcp, signal = _server(trust)
+    [r] = await _call(mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"})
+    assert r["success"] is False
+    [ok] = await _call(mcp, "send_signal_message", {"phone_number": "aci-B", "message": "hi"})
+    assert ok["success"] is True
+    signal.send.assert_awaited_once_with("aci-B", "hi")
+
+
+async def test_send_never_reaches_new_holder_of_paired_number(tmp_path):
+    trust = _pairing_trust(tmp_path, approved=["+2222"])
+    mcp, signal = _server(trust)
+    [r] = await _call(mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"})
+    assert r["success"] is True
+    signal.send.assert_awaited_once_with("aci-+2222", "hi")  # the account, not whoever has +2222 now

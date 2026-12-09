@@ -445,7 +445,12 @@ def pairing_revoke(ctx, source):
     cfg = _load_or_exit(ctx.obj["config_path"])
     store = _pairing_store(cfg)
     in_config = source in cfg.access.allowed_users
-    removed = store.revoke_approval(source)
+    from .pairing import AmbiguousIdentifierError
+    try:
+        removed = store.revoke_approval(source)
+    except AmbiguousIdentifierError as e:
+        err_console.print(f"[red]{e}[/red]")
+        sys.exit(1)
     if removed:
         console.print(f"[green]✓[/green] Removed pairing approval for {source}")
     if in_config:

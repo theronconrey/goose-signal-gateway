@@ -189,9 +189,9 @@ def test_migrate_number_to_aci_on_first_contact(tmp_path, caplog):
     path = tmp_path / "p.json"
     path.write_text(json.dumps({"approved": ["+15550001111"], "pending": []}))  # 0.1.x format
     s = PairingStore(path)
-    with caplog.at_level(logging.INFO, logger="hollerback.pairing"):
+    with caplog.at_level(logging.WARNING, logger="hollerback.pairing"):
         assert s.is_approved(ACI_A, "+15550001111")
-    assert any("rekeyed" in r.getMessage() for r in caplog.records)
+    assert any("claimed" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
     data = json.loads(path.read_text())
     assert data["approved"] == [{"aci": ACI_A, "number": "+15550001111"}]
     # persisted: a fresh store trusts the ACI without the number
@@ -236,3 +236,74 @@ def test_revoke_by_number_or_aci(tmp_path):
     assert s.revoke_approval("+15550001111")
     assert s.revoke_approval(ACI_B)
     assert s.list_approved() == []
+
+
+# ── G1.5 review: one holder per number, safe loads and writes ───────────────
+
+ACI_C = "33333333-3333-4333-8333-333333333333"
+
+
+def test_f1_legacy_number_released_when_paired_account_shows_it(tmp_path):
+    # legacy owner re-paired with hidden number, later shows N
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": ["+15550001111"], "pending": []}))
+    s = PairingStore(path)
+    s.approve(s.request_code(ACI_A, None))
+    assert s.is_approved(ACI_A, "+15550001111")
+    assert not s.is_approved(ACI_C, "+15550001111")
+    assert (None, "+15550001111") not in s.list_approved()
+
+
+def test_f1_leftover_legacy_pending_code_cannot_regrant_held_number(tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": [], "pending": [
+        {"code": "ABCDEF", "source": "+15550001111", "issued_at": 0, "expires_at": 9e12}]}))
+    s = PairingStore(path)
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    s.approve("ABCDEF")
+    assert not s.is_approved(ACI_C, "+15550001111")
+
+
+def test_f1_legacy_number_already_held_is_dropped_at_load(tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": ["+15550001111",
+                                             {"aci": ACI_A, "number": "+15550001111"}], "pending": []}))
+    assert not PairingStore(path).is_approved(ACI_C, "+15550001111")
+
+
+def test_f2_number_moves_to_the_account_presenting_it(tmp_path):
+    s = PairingStore(tmp_path / "p.json")
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    s.approve(s.request_code(ACI_B, "+15550002222"))
+    assert s.is_approved(ACI_B, "+15550001111")  # B now holds the number
+    assert dict((a, n) for a, n in s.list_approved()) == {ACI_A: None, ACI_B: "+15550001111"}
+    assert s.revoke_approval("+15550001111")      # unambiguous: only B
+    assert s.is_approved(ACI_A, None)
+
+
+def test_f2_revoke_ambiguous_number_refused(tmp_path):
+    from hollerback.pairing import AmbiguousIdentifierError
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": [{"aci": ACI_A, "number": "+15550001111"},
+                                             {"aci": ACI_B, "number": "+15550001111"}], "pending": []}))
+    with pytest.raises(AmbiguousIdentifierError):
+        PairingStore(path).revoke_approval("+15550001111")
+
+
+@pytest.mark.parametrize("entry", [{"aci": None}, {"aci": 7}, {"aci": ""}, {"aci": "x", "number": 5}])
+def test_f3_bad_approved_entry_is_a_load_error(tmp_path, entry):
+    from hollerback.pairing import PairingFileError
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": [entry], "pending": []}))
+    with pytest.raises(PairingFileError):
+        PairingStore(path)
+
+
+def test_f4_trust_answer_survives_unwritable_file(tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": ["+15550001111"], "pending": []}))
+    s = PairingStore(path)
+    path.write_text("{broken")                       # becomes unreadable at runtime
+    s._refresh()
+    assert s.is_approved(ACI_A, "+15550001111") is True  # no exception, answer kept
+    assert path.read_text() == "{broken"

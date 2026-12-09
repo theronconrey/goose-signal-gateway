@@ -36,6 +36,10 @@ class PairingFileError(RuntimeError):
     """pairing.json exists but can't be parsed; refuse to overwrite it."""
 
 
+class AmbiguousIdentifierError(ValueError):
+    """A phone number matches more than one paired account; use the ACI."""
+
+
 class PairingStore:
     """
     Pairing approvals and pending codes, persisted to pairing.json.
@@ -80,15 +84,16 @@ class PairingStore:
             self._refresh()
             self._expire()
             if aci in self._approved:
-                if number and self._approved[aci] != number:
-                    self._approved[aci] = number  # same person, new or newly shared number
-                    self._flush()
+                # same person; record the number they now present and release
+                # it from anyone else (stale paired holder, legacy entry)
+                if number and self._claim_number(aci, number):
+                    self._best_effort_flush()
                 return True
             if number and number in self._legacy_numbers:
-                self._legacy_numbers.discard(number)
-                self._approved[aci] = number
-                self._flush()
-                log.info("Pairing approval for %s rekeyed to account %s", number, aci)
+                self._claim_number(aci, number)
+                self._best_effort_flush()
+                log.warning("0.1.x pairing approval for %s claimed by Signal account %s "
+                            "(first account to message from that number)", number, aci)
                 return True
             return False
 
@@ -143,10 +148,14 @@ class PairingStore:
             if pending is None:
                 return None
             if pending.legacy:
-                # a pending code from a 0.1.x file: number-only, rekeyed on contact
-                self._legacy_numbers.add(pending.source)
+                # a pending code from a 0.1.x file: number-only, rekeyed on
+                # contact; a no-op if a paired account already holds the number
+                if pending.source not in self._approved.values():
+                    self._legacy_numbers.add(pending.source)
             else:
-                self._approved[pending.source] = pending.number
+                self._approved[pending.source] = None
+                if pending.number:
+                    self._claim_number(pending.source, pending.number)
             self._flush()
             return pending.number or pending.source
 
@@ -168,10 +177,15 @@ class PairingStore:
             return False
 
     def revoke_approval(self, identifier: str) -> bool:
-        """Remove approvals matching an ACI or a phone number. True if any."""
+        """Remove the approval for an ACI or a phone number. True if removed.
+        Raises AmbiguousIdentifierError if a number matches several accounts."""
         with self._locked():
             self._refresh()
             acis = [a for a, n in self._approved.items() if identifier in (a, n)]
+            if len(acis) > 1:
+                raise AmbiguousIdentifierError(
+                    f"{identifier} matches several paired accounts ({', '.join(acis)}); "
+                    "revoke by ACI instead")
             for a in acis:
                 del self._approved[a]
             legacy = identifier in self._legacy_numbers
@@ -202,6 +216,30 @@ class PairingStore:
         return int(self._ttl // 60)
 
     # ── internals (callers hold the lock) ─────────────────────────────────────
+
+    def _claim_number(self, aci: str, number: str) -> bool:
+        """Record that `aci` now holds `number`. A number belongs to one
+        account at a time: clear it from any other paired account and drop a
+        legacy number-only entry for it. Returns True if anything changed."""
+        changed = self._approved.get(aci) != number
+        self._approved[aci] = number
+        for other, n in self._approved.items():
+            if other != aci and n == number:
+                self._approved[other] = None
+                changed = True
+        if number in self._legacy_numbers:
+            self._legacy_numbers.discard(number)
+            changed = True
+        return changed
+
+    def _best_effort_flush(self) -> None:
+        """Persist an incidental update made while checking trust. If the file
+        is unreadable, keep the in-memory answer and log; the trust decision
+        must not be lost to a write failure."""
+        try:
+            self._flush()
+        except PairingFileError as e:
+            log.warning("Not saving pairing update: %s", e)
 
     @contextlib.contextmanager
     def _locked(self):
@@ -258,8 +296,13 @@ class PairingStore:
             for entry in data.get("approved", []):
                 if isinstance(entry, str):          # 0.1.x: number only
                     legacy.add(entry)
-                else:
-                    approved[entry["aci"]] = entry.get("number")
+                    continue
+                aci, num = entry["aci"], entry.get("number")
+                if not isinstance(aci, str) or not aci or not (num is None or isinstance(num, str)):
+                    raise ValueError(f"bad approved entry {entry!r}")
+                approved[aci] = num
+            # a number held by a paired account can't also be a legacy grant
+            legacy -= {n for n in approved.values() if n}
             pending = {}
             for p in data.get("pending", []):
                 pc = PendingCode(**p)

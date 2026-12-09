@@ -60,16 +60,25 @@ def flatten_markdown(text: str) -> str:
     """Rewrite structural Markdown as plain text Signal displays well.
 
     For text hollerback sends on an agent's behalf (M3 backends), where there is
-    no tool call to reject and retry: headings lose their #, code fence lines
-    are dropped (the code stays), bullet markers become •, and [text](url)
-    becomes "text (url)". Inline emphasis is left alone, as for MCP sends.
+    no tool call to reject and retry: headings lose their #, bullet markers
+    become •, [text](url) becomes "text (url)", and fence lines are dropped with
+    the code kept but indented four spaces. The result passes
+    detect_structural_markdown. Inline emphasis is left alone, as for MCP sends.
     """
     out = []
+    in_fence = False
     for line in text.splitlines():
         if line.lstrip().startswith("```"):
+            in_fence = not in_fence
             continue
-        line = re.sub(r"^(\s*)#{1,6} (?=\S)", r"\1", line)
-        line = re.sub(r"^(\s*)[-*+] (?=\S)", r"\1• ", line)
-        out.append(line)
-    flat = "\n".join(out)
-    return re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", r"\1 (\2)", flat).strip()
+        if in_fence:
+            # code keeps its text, indented so a leading # or - can't read as
+            # a heading or bullet; only "](" is split so it isn't link syntax
+            line = "    " + line.replace("](", "] (") if line.strip() else ""
+        else:
+            line = re.sub(r"^(\s*)#{1,6} (?=\S)", r"\1", line)
+            line = re.sub(r"^(\s*)[-*+] (?=\S)", r"\1• ", line)
+            line = re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", r"\1 (\2)", line)
+        out.append(line.replace("```", "`"))  # inline fences
+    # trim blank lines only: a leading code line keeps its indentation
+    return "\n".join(out).strip("\n").rstrip()

@@ -32,6 +32,9 @@ from . import PermissionCallback, PermissionRequest
 
 log = logging.getLogger(__name__)
 
+EXIT_POLL = 0.25  # seconds between checks that the agent process is alive
+STDERR_CHUNK = 65536
+
 
 class AgentExited(RuntimeError):
     pass
@@ -62,7 +65,7 @@ class AcpStdioBackend:
                  ask_permission: PermissionCallback | None = None):
         if not command:
             raise ValueError("agent.command is required for agent.backend acp-stdio")
-        self._command = list(command)
+        self._command = [str(Path(command[0]).expanduser()), *command[1:]]
         self._cwd = str(Path(cwd).expanduser()) if cwd else str(Path.home())
         self._env = {k: os.environ[k] for k in (inherit_env or []) if k in os.environ}
         self._ask_permission = ask_permission
@@ -106,25 +109,43 @@ class AcpStdioBackend:
         log.info("ACP agent started: %s (protocol %s)", self._command[0], init.protocol_version)
 
     async def _wait_exit(self, proc, exited: asyncio.Event) -> None:
-        code = await proc.wait()
+        # returncode, not proc.wait(): wait() also waits for every pipe to
+        # close, which a child process of the agent can hold open
+        while proc.returncode is None:
+            await asyncio.sleep(EXIT_POLL)
         exited.set()
-        log.warning("ACP agent exited with code %s", code)
+        log.warning("ACP agent exited with code %s", proc.returncode)
 
     async def _drain_stderr(self, proc) -> None:
-        # the pipe must be read or the agent blocks once it fills
+        # the pipe must be read or the agent blocks once it fills; read in
+        # chunks, since readline() fails on a line over the stream limit
         if proc.stderr is None:
             return
-        while line := await proc.stderr.readline():
-            log.debug("agent stderr: %s", line.decode(errors="replace").rstrip()[:500])
+        pending = b""
+        while chunk := await proc.stderr.read(STDERR_CHUNK):
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                log.debug("agent stderr: %s", line.decode(errors="replace").rstrip()[:500])
+            pending = pending[-STDERR_CHUNK:]  # an endless line is truncated, not buffered
+        if pending:
+            log.debug("agent stderr: %s", pending.decode(errors="replace").rstrip()[:500])
 
     async def _teardown(self) -> None:
         for t in self._watch:
             t.cancel()
         self._watch = []
-        stack, self._stack, self._conn, self._proc = self._stack, None, None, None
+        stack, proc = self._stack, self._proc
+        self._stack, self._conn, self._proc = None, None, None
+        if proc is not None and proc.returncode is not None:
+            # already dead: close our pipe ends now, or the SDK's shutdown waits
+            # for any child process that inherited them
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
         if stack is not None:
             with contextlib.suppress(Exception):
-                await stack.aclose()
+                await asyncio.wait_for(stack.aclose(), 15)
 
     async def close(self) -> None:
         async with self._lock:
@@ -141,7 +162,12 @@ class AcpStdioBackend:
     async def _session(self, conn, conversation: str) -> str:
         sid = self._sessions.get(conversation)
         if sid is None:
-            sid = (await conn.new_session(cwd=self._cwd)).session_id
+            try:
+                sid = (await conn.new_session(cwd=self._cwd)).session_id
+            except ConnectionError as e:
+                if self._exited is not None:
+                    self._exited.set()  # the next turn starts a new process
+                raise AgentExited("the connection to the agent closed") from e
             self._sessions[conversation] = sid
             self._conversation_of[sid] = conversation
         return sid

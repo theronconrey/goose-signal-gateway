@@ -152,4 +152,50 @@ def test_acp_stdio_config_requires_command(tmp_path):
 
 def test_flatten_markdown_keeps_plain_text():
     assert flatten_markdown("just *some* text\nsecond line") == "just *some* text\nsecond line"
-    assert flatten_markdown("```\ncode\n```") == "code"
+    assert flatten_markdown("```\ncode\n```") == "    code"
+
+
+# ── G3.2 review follow-ups ───────────────────────────────────────────────────
+
+async def test_acp_stdio_fake_agent_survives_stderr_flood(backend):
+    # F1: a stderr line over the stream limit must not stop the draining
+    reply = await asyncio.wait_for(backend.prompt("aci-1", "stderr"), 30)
+    assert reply == "echo: stderr"
+    assert await asyncio.wait_for(backend.prompt("aci-1", "again"), 30) == "echo: again"
+
+
+async def test_acp_stdio_agent_restart_when_child_holds_pipes(backend):
+    # F2: the agent exits while its child keeps the pipes open; the turn
+    # fails promptly instead of waiting for the child
+    loop = asyncio.get_running_loop()
+    t = loop.time()
+    with pytest.raises(AgentExited):
+        await asyncio.wait_for(backend.prompt("aci-1", "orphan"), 15)
+    assert loop.time() - t < 10
+    assert await asyncio.wait_for(backend.prompt("aci-1", "after"), 30) == "echo: after"
+
+
+async def test_acp_stdio_agent_restart_after_idle_death(backend):
+    # F2: the agent dies between turns; a conversation with no session yet
+    # gets a fresh agent instead of repeated failures
+    await asyncio.wait_for(backend.prompt("aci-1", "warm up"), 30)
+    backend._proc.kill()
+    await asyncio.sleep(0.6)
+    assert await asyncio.wait_for(backend.prompt("aci-new", "hello"), 30) == "echo: hello"
+
+
+@pytest.mark.parametrize("text", [
+    "run ```ls``` first",
+    "```python\n# a comment\n- not a bullet\n[x](y)\n```\nafter",
+    "# H\n- a\n- b\n```\ncode\n```\n[t](u)",
+    "unterminated ```\n- item\n- item",
+    "  - indented\n  - list",
+])
+def test_flatten_markdown_output_passes_lint(text):
+    # F3: whatever an agent sends, the flattened reply passes the Signal lint
+    assert detect_structural_markdown(flatten_markdown(text)) is None
+
+
+def test_flatten_markdown_keeps_code_text_indented():
+    out = flatten_markdown("intro\n```\n# comment\n- dash\n```")
+    assert out == "intro\n    # comment\n    - dash"

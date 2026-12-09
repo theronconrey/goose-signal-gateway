@@ -6,6 +6,8 @@ The prompt text picks the behaviour:
   "markdown"   reply with structural Markdown
   "session"    reply with the session id
   "pid"        reply with the process id
+  "stderr"     write a 100 KB stderr line and 300 KB more, then reply
+  "orphan"     start a child that keeps stdout/stderr open for 20 s, then exit
   anything     reply "echo: <text>" in two chunks
 Every request is appended to the file named by FAKE_ACP_LOG, if set.
 """
@@ -61,6 +63,15 @@ class FakeAgent:
         if text == "die":
             await self._say(session_id, "partial")
             os._exit(3)
+        if text == "stderr":
+            sys.stderr.write("x" * 100_000 + "\n")
+            for _ in range(300):
+                sys.stderr.write("y" * 1000 + "\n")
+            sys.stderr.flush()
+        if text == "orphan":
+            import subprocess
+            subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+            os._exit(4)
         if text == "hang":
             ev = self.cancelled.setdefault(session_id, asyncio.Event())
             await ev.wait()

@@ -474,3 +474,41 @@ def test_neutralize_is_linear(text):
     start = time.monotonic()
     neutralize(text)
     assert time.monotonic() - start < 4
+
+
+# ── G2.3 round 5 follow-up ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    "</channel\u1433", "<channel\u1433 source=x", "<channel\u01c0>", "<channel\ua4f8",
+    "<channel\u02c3", "<channel\u203a", "<channel\u276f", "<channel\uff1e", "<channel\u3009",
+    "<channel\u4e2d",                  # any non-ASCII-word character ends the name
+])
+def test_non_ascii_after_channel_ends_the_tag_name(tmp_path, text):
+    # F19
+    ch, _, _ = make_channel(tmp_path)
+    assert ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"].startswith("[")
+
+
+@pytest.mark.parametrize("text", ["<channel\uff53>", "<channel\uff3f>"])   # fullwidth s and _ fold to ASCII
+def test_lookalike_letter_after_channel_still_continues_the_word(tmp_path, text):
+    ch, _, _ = make_channel(tmp_path)
+    assert ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"] == text
+
+
+def test_long_stdin_line_is_linear(tmp_path):
+    # reader scans only new chunks for newlines
+    import subprocess, sys, time
+    from hollerback.config import AgentEntry, Config, save_config
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    cfg.mcp.enabled, cfg.mcp.host, cfg.mcp.port = True, "127.0.0.1", 1
+    cfg.mcp.agents = [AgentEntry(name="t", key="k" * 20)]
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    big = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"pad": "x" * 32_000_000}}).encode()
+    start = time.monotonic()
+    proc = subprocess.run([sys.executable, "-m", "hollerback.cli", "--config", str(path), "channel"],
+                          input=big + b"\n", capture_output=True, timeout=60)
+    assert [json.loads(l)["id"] for l in proc.stdout.splitlines()] == [1]
+    assert time.monotonic() - start < 15

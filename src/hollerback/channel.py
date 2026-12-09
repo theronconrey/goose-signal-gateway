@@ -79,6 +79,9 @@ def _ignorable(c: str) -> bool:
             or "\ufe00" <= c <= "\ufe0f")
 
 
+_NAME_CHAR = re.compile(r"[a-z0-9_]")
+
+
 def _fold(c: str) -> str:
     return unicodedata.normalize("NFKC", c).casefold().translate(_HOMOGLYPHS)
 
@@ -106,7 +109,10 @@ def _spells_channel(text: str, start: int) -> bool:
                 j += 1
                 if not _ignorable(c):
                     rest = _fold(c)
-            return not (rest[:1].isalnum() or rest[:1] == "_")
+            # the name continues only with an ASCII word character (after
+            # folding lookalikes); anything else, including letters that look
+            # like `>` such as U+1433, ends it, so this reads as a tag
+            return not _NAME_CHAR.fullmatch(rest[:1] or " ")
         if s and not "channel".startswith(s):
             return False
         if len(seen) > 64:  # only whitespace so far: not a tag
@@ -306,18 +312,21 @@ async def serve_stdio(channel: Channel) -> None:
     def reader():
         # os.read on the raw fd, not sys.stdin: a daemon thread blocked inside
         # a buffered reader at interpreter shutdown aborts the process
-        fd, pending = sys.stdin.fileno(), b""
+        fd, parts = sys.stdin.fileno(), []  # parts of the current, unfinished line
         try:
             while True:
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
-                pending += chunk
-                *complete, pending = pending.split(b"\n")
-                for raw in complete:
+                *complete, tail = chunk.split(b"\n")  # only the new chunk is scanned
+                for piece in complete:
+                    raw = b"".join(parts) + piece
+                    parts = []
                     loop.call_soon_threadsafe(lines.put_nowait, raw.decode("utf-8", "replace"))
-            if pending:
-                loop.call_soon_threadsafe(lines.put_nowait, pending.decode("utf-8", "replace"))
+                if tail:
+                    parts.append(tail)
+            if parts:
+                loop.call_soon_threadsafe(lines.put_nowait, b"".join(parts).decode("utf-8", "replace"))
         finally:
             loop.call_soon_threadsafe(lines.put_nowait, None)  # EOF, whatever happened
 

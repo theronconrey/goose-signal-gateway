@@ -37,6 +37,7 @@ class _Conversation:
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     worker: asyncio.Task | None = None
     turn: asyncio.Task | None = None
+    starting: bool = False  # dequeued, trust check in progress, turn not started yet
     superseded: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -67,7 +68,7 @@ class AgentRouter:
             # the worker does the cancelling
             while not c.queue.empty():
                 c.queue.get_nowait()
-            if c.turn is not None and not c.turn.done():
+            if c.starting or (c.turn is not None and not c.turn.done()):
                 c.superseded.set()
         if c.queue.qsize() >= MAX_QUEUED:
             log.warning("Agent queue full for %s, dropping a message", conversation)
@@ -80,7 +81,7 @@ class AgentRouter:
     async def _work(self, conversation: str, c: _Conversation) -> None:
         me = asyncio.current_task()
         try:
-            while True:
+            while not self._closed:
                 try:
                     text = c.queue.get_nowait()
                 except asyncio.QueueEmpty:
@@ -93,10 +94,19 @@ class AgentRouter:
                 c.worker = None
 
     async def _one_turn(self, conversation: str, c: _Conversation, text: str) -> None:
-        if not await self._allowed(conversation):
+        c.superseded.clear()
+        c.starting = True
+        try:
+            allowed = await self._allowed(conversation)
+        finally:
+            c.starting = False
+        if self._closed:
+            return
+        if not allowed:
             log.info("Skipping queued message for %s: no longer trusted", conversation)
             return
-        c.superseded.clear()
+        if c.superseded.is_set():
+            return  # a newer message replaced this one before it started
         c.turn = asyncio.create_task(self._backend.prompt(conversation, text),
                                      name=f"agent-turn-{conversation}")
         superseded = asyncio.create_task(c.superseded.wait())
@@ -151,7 +161,10 @@ class AgentRouter:
     async def stop(self) -> None:
         """Cancel running turns at the agent, then stop the workers and close
         the backend. Queued messages are dropped."""
-        self._closed = True
+        self._closed = True  # workers take no further messages
+        for c in self._conversations.values():
+            while not c.queue.empty():
+                c.queue.get_nowait()
         running = [conv for conv, c in self._conversations.items()
                    if c.turn is not None and not c.turn.done()]
 

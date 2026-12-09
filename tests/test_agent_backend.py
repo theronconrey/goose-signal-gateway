@@ -410,3 +410,54 @@ async def test_backend_none_unchanged_events_stream_source(tmp_path, with_backen
     await gw._handle(msg("+1111", "hello"))
     item = await asyncio.wait_for(q.get(), 1)
     assert item["text"] == "hello" and item["aci"] == aci("+1111")
+
+
+async def test_backend_fake_roundtrip_stop_starts_no_queued_turn():
+    # F6: the cancel ends the running turn before returning (as an SDK that
+    # waits for its write to drain would); the worker must not then start the
+    # queued message at the agent
+    class EndsTurnThenAwaits(FakeBackend):
+        async def cancel(self, conversation):
+            self.cancels.append(conversation)
+            self.events.append(f"cancel:{conversation}")
+            if conversation in self._running:
+                self._running[conversation].set()
+            await asyncio.sleep(0.02)
+
+    fake = EndsTurnThenAwaits(hold=True)
+    router = AgentRouter(fake, AsyncMock())
+    router.submit("c", "long")
+    router.submit("c", "queued")
+    await until(lambda: fake.prompts)
+    await asyncio.wait_for(router.stop(), 2)
+    assert fake.prompts == [("c", "long")]
+    assert fake.events == ["cancel:c", "close"]
+
+
+async def test_backend_one_turn_per_conversation_cancel_during_trust_check():
+    # F7: a newer message that arrives while the older one is still in its
+    # trust check replaces it under busy=cancel
+    gate = asyncio.Event()
+    checks = []
+
+    async def slow_trust(conv):
+        checks.append(conv)
+        await gate.wait()
+        return True
+
+    fake = FakeBackend()
+    replies = []
+
+    async def send(conv, text):
+        replies.append(text)
+
+    router = AgentRouter(fake, send, busy="cancel", is_allowed=slow_trust)
+    router.submit("c", "older")
+    await until(lambda: checks)
+    router.submit("c", "newer")
+    gate.set()
+    await until(lambda: replies)
+    await asyncio.sleep(0.02)
+    assert fake.prompts == [("c", "newer")]
+    assert replies == ["echo: newer"]
+    await router.stop()

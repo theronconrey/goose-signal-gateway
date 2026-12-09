@@ -31,6 +31,7 @@ from typing import Callable
 import httpx
 
 from .config import is_e164
+from .signal_lint import detect_structural_markdown
 from .trust import TrustPolicy
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ CHANNEL_PROTOCOL = "2025-06-18"
 REPLY_TIMEOUT = 30.0  # above the gateway's signal-cli RPC timeout
 PERMISSION_REQUEST = "notifications/claude/channel/permission_request"
 PERMISSION_TTL = 600.0  # seconds an unanswered prompt can still be answered
+PERMISSION_MAX_PENDING = 100
 _RID = re.compile(r"[a-km-z]{5}")  # Claude Code request ids: 5 letters, no "l"
 _VERDICT = re.compile(r"\s*(y|yes|n|no)\s+([a-km-z]{5})\s*", re.IGNORECASE)
 _META_KEY = re.compile(r"[A-Za-z0-9_]+")  # Claude Code silently drops other keys
@@ -247,15 +249,22 @@ class Channel:
         tool = _one_line(params.get("tool_name"), 100) or "a tool"
         what = _one_line(params.get("description"), 300)
         preview = _one_line(params.get("input_preview"), 300)
+        now = time.monotonic()
         with self._pending_lock:
-            self._pending[rid] = time.monotonic() + PERMISSION_TTL
+            for k in [k for k, t in self._pending.items() if t <= now]:
+                del self._pending[k]
+            while len(self._pending) >= PERMISSION_MAX_PENDING:  # drop the oldest
+                del self._pending[min(self._pending, key=self._pending.get)]
+            self._pending[rid] = now + PERMISSION_TTL
         answer = f'Reply "yes {rid}" to allow or "no {rid}" to deny.'
         full = (f"Claude Code wants to use {tool}" + (f": {what}" if what else ".")
                 + (f"\nInput: {preview}" if preview else "") + f"\n{answer}")
-        result = await self._post_send(self._owner, full)
-        if result is None or not result.get("success"):
-            # e.g. the preview tripped the plain-text check: send the bare prompt
-            await self._post_send(self._owner, f"Claude Code wants to use {tool}.\n{answer}")
+        if detect_structural_markdown(full) is not None:
+            # never send a prompt that silently drops the details
+            full = (f"Claude Code wants to use {tool}. The details can't be shown here; "
+                    f"check the terminal before answering.\n{answer}")
+        # exactly one send: a timeout may still deliver, so never retry
+        await self._post_send(self._owner, full)
 
     def _take_verdict(self, aci: str, text: str) -> dict | None:
         """The owner's "yes <id>"/"no <id>" for a pending prompt -> verdict."""
@@ -433,11 +442,14 @@ class Channel:
 
 
 def _one_line(value, limit: int) -> str:
-    """Untrusted prompt text for a Signal message: one line, no backticks
-    (so no code fences), capped."""
+    """Untrusted prompt text for the owner's phone: invisible and bidi
+    control characters removed (they can hide or reorder text), one line,
+    no backticks (code fences) or `](` (link syntax), capped. The plain-text
+    check therefore accepts it, so the details are always shown."""
     if not isinstance(value, str):
         return ""
-    flat = " ".join(value.split()).replace("`", "'")
+    visible = "".join(c for c in value if not _ignorable(c))
+    flat = " ".join(visible.split()).replace("`", "'").replace("](", "] (")
     return flat if len(flat) <= limit else flat[:limit - 1] + "\u2026"
 
 

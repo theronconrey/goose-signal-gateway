@@ -521,3 +521,6 @@ title = "SECURITY: with no mcp.agents configured the MCP server runs without aut
 
 [[backlog]]
 title = "parse_envelope excludes the gateway's own account by number only; also exclude its own ACI (fetch via signal-cli at start) (found in G1.5 review)"
+
+[[backlog]]
+title = "Graceful shutdown never runs in production: cli `_shutdown` does loop.create_task(gw.stop()) then loop.stop() immediately, so no drain and no 'stopping' notice (found in G1.3 review; repro /tmp/claude-1000/g13/repro_cli_shutdown.py)"

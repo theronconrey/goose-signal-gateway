@@ -308,10 +308,71 @@ async def test_id_beyond_newest_resets(served):
     await gw._buffer.append(ACI_OK, None, "only", 1)
     raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": f"{gw._buffer.epoch}-999"})
     assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["only"]
-    raw = await collect_raw_headers(url, KEY, 0.8, query="?after=999")
+    raw = await collect_raw_headers(url, KEY, 0.8, query=f"?after={gw._buffer.epoch}-999")
     assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["only"]
 
 
 def test_each_buffer_has_its_own_epoch():
     from hollerback.message_buffer import MessageBuffer
     assert MessageBuffer().epoch != MessageBuffer().epoch
+
+
+# ── G2.2 round 4 ─────────────────────────────────────────────────────────────
+
+async def test_after_bare_seq_from_another_run_is_refused(served):
+    # F8: a bare seq can't say which run it is from, so only 0 is accepted bare
+    gw, url = served
+    async with httpx.AsyncClient() as client:
+        r = await client.get(url + "/events?after=3", headers={"Authorization": f"Bearer {KEY}"})
+    assert r.status_code == 400
+    for i in range(6):
+        await gw._buffer.append(ACI_OK, None, f"m{i}", i)
+    raw = await collect_raw_headers(url, KEY, 0.8, query="?after=deadbeef-3")
+    assert "event: reset" in raw and len(_ids_and_texts(raw)[1]) == 6
+
+
+async def test_ready_event_gives_a_resume_point_before_any_message(served):
+    # F9: connect, drop before any message, messages arrive, reconnect with the
+    # ready id: nothing is missed
+    gw, url = served
+    raw = await collect_raw_headers(url, KEY, 0.4)
+    ready_id = next(l[4:] for l in raw.splitlines() if l.startswith("id: "))
+    await gw._buffer.append(ACI_OK, None, "during the gap", 1)
+    raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": ready_id})
+    assert _ids_and_texts(raw)[1] == ["during the gap"]
+
+
+@pytest.mark.parametrize("value", ["\u00b2", "9" * 5000, "-1", "1.5", "abc"])
+async def test_odd_after_values_are_400_not_500(served, value):
+    _, url = served
+    async with httpx.AsyncClient() as client:
+        r = await client.get(url + "/events", params={"after": value},
+                             headers={"Authorization": f"Bearer {KEY}"})
+    assert r.status_code == 400
+
+
+@pytest.mark.parametrize("value", ["9" * 5000, "x-" + "9" * 5000])
+async def test_odd_last_event_ids_reset_not_500(served, value):
+    gw, url = served
+    await gw._buffer.append(ACI_OK, None, "kept", 1)
+    raw = await collect_raw_headers(url, KEY, 0.6, {"Last-Event-ID": f"{gw._buffer.epoch}-{value}"})
+    assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["kept"]
+
+
+async def test_non_ascii_last_event_id_resets_not_500(served):
+    gw, url = served
+    await gw._buffer.append(ACI_OK, None, "kept", 1)
+    header = f"{gw._buffer.epoch}-\u00b2".encode("utf-8")  # raw bytes, as a hostile client could send
+    out = []
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("GET", url + "/events", headers=[
+                (b"Authorization", f"Bearer {KEY}".encode()), (b"Last-Event-ID", header)]) as resp:
+            assert resp.status_code == 200
+            try:
+                async with asyncio.timeout(0.6):
+                    async for chunk in resp.aiter_text():
+                        out.append(chunk)
+            except TimeoutError:
+                pass
+    raw = "".join(out)
+    assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["kept"]

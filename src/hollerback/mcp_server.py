@@ -20,6 +20,7 @@ Goose Desktop setup:
 import asyncio
 import json
 import logging
+import re
 import secrets as _secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -59,6 +60,10 @@ class Identity(TypedDict):
     last_signal_event_ms: int | None    # last data on the stream (ms since epoch)
     last_signal_error: str | None       # why the stream last dropped, if it did
     buffered_messages: int              # inbound messages held for get_messages
+
+
+_SEQ = re.compile(r"[0-9]{1,18}")
+_ID_SHAPE = re.compile(r"[0-9a-f]{1,32}-[0-9]{1,18}")
 
 
 class Contact(TypedDict):
@@ -280,9 +285,10 @@ def build_mcp_server(
     async def inbound_events(request):
         """Server-sent events: one `message` event per inbound message from a
         sender who is trusted when the event is delivered, with `id:` set to the
-        message's arrival seq as `<epoch>-<seq>`. A fresh connection is live
-        only; reconnect with Last-Event-ID (or ?after=<seq>) to replay what is
-        still buffered after that point. After a gateway restart the stream
+        message's arrival seq as `<epoch>-<seq>`. Each connection first gets an
+        `event: ready` carrying the current id. A fresh connection is live only;
+        reconnect with Last-Event-ID (or ?after=<epoch>-<seq>, or ?after=0 for
+        everything buffered) to replay what is still buffered after that point. After a gateway restart the stream
         sends `event: reset` and replays from the start. Requires an agent key
         (Authorization: Bearer <key>), like the MCP endpoint."""
         from starlette.responses import JSONResponse, StreamingResponse
@@ -303,21 +309,32 @@ def build_mcp_server(
         # buffered after that point. An id from another process (gateway
         # restart) or beyond the newest seq means "reset": replay from the start.
         epoch, newest = message_buffer.epoch, message_buffer.last_seq
+
+        def parse_id(value: str) -> int | None:
+            """`<epoch>-<seq>` from this run -> seq; anything else -> None (reset)."""
+            ev_epoch, sep, ev_seq = value.partition("-")
+            if sep and ev_epoch == epoch and _SEQ.fullmatch(ev_seq) and int(ev_seq) <= newest:
+                return int(ev_seq)
+            return None
+
         last_event = request.headers.get("last-event-id")
         after_q = request.query_params.get("after")
         reset = False
         if last_event:
-            ev_epoch, _, ev_seq = last_event.partition("-")
-            if ev_epoch != epoch or not ev_seq.isdigit() or int(ev_seq) > newest:
+            after = parse_id(last_event)
+            if after is None:
                 after, reset = 0, True
-            else:
-                after = int(ev_seq)
         elif after_q is not None:
-            if not after_q.isdigit():
-                return JSONResponse({"error": "after must be a non-negative integer"}, status_code=400)
-            after = int(after_q)
-            if after > newest:
-                after, reset = 0, True
+            if after_q == "0":
+                after = 0  # explicit full backfill
+            elif _ID_SHAPE.fullmatch(after_q):
+                after = parse_id(after_q)
+                if after is None:
+                    after, reset = 0, True
+            else:
+                return JSONResponse(
+                    {"error": "after must be 0 or an event id (<epoch>-<seq>) from this stream"},
+                    status_code=400)
         else:
             after = newest  # live only
 
@@ -336,7 +353,10 @@ def build_mcp_server(
         async def stream():
             q = message_buffer.subscribe()  # subscribe before replay: nothing falls between
             try:
-                yield ": connected\n\n"
+                # give the client a resume point at once, even if no message
+                # arrives before its connection drops (SSE: an id updates
+                # Last-Event-ID even on an event without a message)
+                yield f"id: {epoch}-{after}\nevent: ready\ndata: {{}}\n\n"
                 if reset:
                     yield "event: reset\ndata: {}\n\n"  # ids restarted; replaying what is buffered
                 last = after

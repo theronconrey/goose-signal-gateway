@@ -362,7 +362,9 @@ async def test_odd_last_event_ids_reset_not_500(served, value):
 async def test_non_ascii_last_event_id_resets_not_500(served):
     gw, url = served
     await gw._buffer.append(ACI_OK, None, "kept", 1)
-    header = f"{gw._buffer.epoch}-\u00b2".encode("utf-8")  # raw bytes, as a hostile client could send
+    # the single raw byte 0xb2 after a valid epoch: what made the old isdigit()
+    # check pass and int() raise (a UTF-8 encoded superscript did not)
+    header = f"{gw._buffer.epoch}-".encode() + b"\xb2"
     out = []
     async with httpx.AsyncClient(timeout=None) as client:
         async with client.stream("GET", url + "/events", headers=[

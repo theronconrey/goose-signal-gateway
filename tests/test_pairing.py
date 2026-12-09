@@ -324,3 +324,27 @@ def test_f7_config_trusted_sender_releases_number_from_stale_pairing(tmp_path):
     t = TrustPolicy("pairing", allowed_users=["+15550001111"], pairing=s)
     assert t.is_trusted(ACI_B, "+15550001111")    # B now has the number, trusted via config
     assert dict(s.list_approved())[ACI_A] is None # A keeps trust but not the number
+
+
+# ── found in live testing: 0.1.x stored the ACI for hidden-number senders ───
+
+def test_migrate_legacy_aci_string_is_an_account_approval(tmp_path):
+    # Signal hides numbers by default; 0.1.x then recorded `source`, the ACI
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": [ACI_A, "+15550001111"], "pending": []}))
+    s = PairingStore(path)
+    assert s.is_approved(ACI_A, None)                  # hidden-number sender still paired
+    assert (ACI_A, None) in s.list_approved()
+    assert (None, "+15550001111") in s.list_approved() # number entry still awaits a claim
+    s.request_code(ACI_C, None)                        # force a write
+    approved = json.loads(path.read_text())["approved"]
+    assert {"aci": ACI_A, "number": None} in approved and "+15550001111" in approved
+
+
+def test_migrate_legacy_pending_code_keyed_by_aci_is_not_number_legacy(tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": [], "pending": [
+        {"code": "ABCDEF", "source": ACI_A, "issued_at": 0, "expires_at": 9e12}]}))
+    s = PairingStore(path)
+    s.approve("ABCDEF")
+    assert s.is_approved(ACI_A, None)

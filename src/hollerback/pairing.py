@@ -306,8 +306,14 @@ class PairingStore:
             approved: dict[str, str | None] = {}
             legacy: set[str] = set()
             for entry in data.get("approved", []):
-                if isinstance(entry, str):          # 0.1.x: number only
-                    legacy.add(entry)
+                if isinstance(entry, str):
+                    # 0.1.x stored `sourceNumber or source`: a phone number, or
+                    # the sender's ACI when they hide their number (the Signal
+                    # default). An ACI is already a stable identity.
+                    if entry.startswith("+"):
+                        legacy.add(entry)
+                    else:
+                        approved[entry] = None
                     continue
                 aci, num = entry["aci"], entry.get("number")
                 if not isinstance(aci, str) or not aci or not (num is None or isinstance(num, str)):
@@ -318,8 +324,8 @@ class PairingStore:
             pending = {}
             for p in data.get("pending", []):
                 pc = PendingCode(**p)
-                if "number" not in p:  # 0.1.x entry: source is a phone number
-                    pc.legacy = True
+                if "number" not in p and pc.source.startswith("+"):
+                    pc.legacy = True  # 0.1.x pending code keyed by phone number
                 pending[pc.code] = pc
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:
             if initial:

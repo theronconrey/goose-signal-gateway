@@ -35,6 +35,7 @@ from .trust import TrustPolicy
 log = logging.getLogger(__name__)
 
 CHANNEL_PROTOCOL = "2025-06-18"
+REPLY_TIMEOUT = 30.0  # above the gateway's signal-cli RPC timeout (20s)
 _META_KEY = re.compile(r"[A-Za-z0-9_]+")  # Claude Code silently drops other keys
 _ACI = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -227,16 +228,27 @@ class Channel:
             return _tool_result(mid, "reply needs string chat_id and text", error=True)
         url = self._events_url.rsplit("/events", 1)[0] + "/send"
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=REPLY_TIMEOUT) as client:
                 r = await client.post(url, json={"phone_number": chat_id, "message": text},
                                       headers={"Authorization": f"Bearer {self._key}"})
+        except httpx.TimeoutException:
+            log.warning("reply: gateway did not answer within the timeout")
+            return _tool_result(mid, (
+                "the hollerback gateway did not answer in time; the message may already have "
+                "been sent, so check before sending it again"), error=True)
         except httpx.HTTPError as e:
             log.warning("reply: gateway unreachable: %s", type(e).__name__)
             return _tool_result(mid, "cannot reach the hollerback gateway; is `hollerback start` running?",
                                 error=True)
         if r.status_code != 200:
             return _tool_result(mid, f"the hollerback gateway returned HTTP {r.status_code}", error=True)
-        result = r.json()
+        try:
+            result = r.json()
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            log.warning("reply: unexpected response body from the gateway")
+            return _tool_result(mid, "unexpected response from the hollerback gateway", error=True)
         if result.get("success"):
             return _tool_result(mid, "sent")
         return _tool_result(mid, str(result.get("error") or "send failed"), error=True)

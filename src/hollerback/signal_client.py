@@ -23,6 +23,9 @@ import httpx
 log = logging.getLogger(__name__)
 
 
+RPC_TIMEOUT = httpx.Timeout(20.0)
+
+
 def signal_cli_url(host: str, port: int, path: str) -> str:
     """Build a signal-cli daemon URL. httpx brackets IPv6 hosts correctly."""
     return str(httpx.URL(scheme="http", host=host, port=port, path=path))
@@ -129,6 +132,9 @@ class SignalClient:
             self._rpc_url,
             content=json.dumps(payload),
             headers={"Content-Type": "application/json"},
+            # bounded, unlike the event stream: callers (the channel's reply,
+            # 30s) must hear back before they give up and maybe retry
+            timeout=RPC_TIMEOUT,
         )
         resp.raise_for_status()
         return resp.json()

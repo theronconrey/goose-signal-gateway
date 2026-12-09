@@ -155,3 +155,107 @@ async def test_send_route_rejects_foreign_host(gateway):
                               headers={"Authorization": f"Bearer {KEY}", "Host": "evil.example"})
     assert r.status_code in (400, 403, 421)
     signal.send.assert_not_called()
+
+
+# ── G2.4 review follow-ups ───────────────────────────────────────────────────
+
+def test_gateway_send_times_out_before_the_channel_gives_up():
+    # F1: the gateway's signal-cli RPC must finish (or fail) before the
+    # channel's reply timeout, or the agent sees a failure for a sent message
+    from hollerback.channel import REPLY_TIMEOUT
+    from hollerback.signal_client import RPC_TIMEOUT
+    assert RPC_TIMEOUT.read is not None and RPC_TIMEOUT.read < REPLY_TIMEOUT
+
+
+class _StubGateway:
+    """Tiny HTTP stub for /send and /events in a thread."""
+
+    def __init__(self, send_body: bytes, delay: float = 0.0):
+        import http.server
+        import threading
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                import time
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                time.sleep(delay)
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(stub.send_body)
+
+            def do_GET(self):
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        self.send_body = send_body
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+async def test_reply_timeout_says_it_may_have_been_sent(monkeypatch):
+    import hollerback.channel as channel_mod
+    from hollerback.trust import TrustPolicy
+    stub = _StubGateway(b'{"success": true, "error": null}', delay=1.0)
+    try:
+        monkeypatch.setattr(channel_mod, "REPLY_TIMEOUT", 0.3)
+        ch = Channel(trust=TrustPolicy("open"), events_url=f"http://127.0.0.1:{stub.port}/events",
+                     key="k" * 20, write=[].append)
+        resp = await call_reply(ch, ACI_OK, "hi")
+    finally:
+        stub.close()
+    assert resp["result"]["isError"] is True
+    assert "may already have been sent" in resp["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1, 2]", b'"ok"', b"null"])
+async def test_reply_unexpected_200_body_is_a_tool_error(body):
+    # F2
+    from hollerback.trust import TrustPolicy
+    stub = _StubGateway(body)
+    try:
+        ch = Channel(trust=TrustPolicy("open"), events_url=f"http://127.0.0.1:{stub.port}/events",
+                     key="k" * 20, write=[].append)
+        resp = await call_reply(ch, ACI_OK, "hi")
+    finally:
+        stub.close()
+    assert resp["result"]["isError"] is True
+    assert "unexpected response" in resp["result"]["content"][0]["text"]
+
+
+def test_reply_through_the_real_stdio_loop(tmp_path):
+    # F3: drive `hollerback channel` itself: a tools/call is answered, a ping
+    # sent while the call is in flight is answered first, and a call still in
+    # flight at EOF finishes before exit
+    import subprocess, sys
+    from hollerback.config import AgentEntry, Config, save_config
+    stub = _StubGateway(b'{"success": true, "error": null}', delay=1.0)
+    try:
+        cfg = Config()
+        cfg.daemon.account = "+10000000000"
+        cfg.mcp.enabled, cfg.mcp.host, cfg.mcp.port = True, "127.0.0.1", stub.port
+        cfg.mcp.agents = [AgentEntry(name="t", key="k" * 20)]
+        cfg.pairing.storage = tmp_path / "pairing.json"
+        path = tmp_path / "config.yaml"
+        save_config(cfg, path)
+        lines = "\n".join(json.dumps(m) for m in [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "reply", "arguments": {"chat_id": ACI_OK, "text": "from stdio"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        ]) + "\n"
+        proc = subprocess.run([sys.executable, "-m", "hollerback.cli", "--config", str(path), "channel"],
+                              input=lines, capture_output=True, text=True, timeout=30)
+    finally:
+        stub.close()
+    out = [json.loads(l) for l in proc.stdout.splitlines()]
+    assert [o["id"] for o in out] == [2, 1]          # ping wasn't blocked by the slow send
+    assert out[1]["result"] == {"content": [{"type": "text", "text": "sent"}], "isError": False}

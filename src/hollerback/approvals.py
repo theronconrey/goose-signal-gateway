@@ -1,36 +1,39 @@
 """
-Signal-side approval flow for Goose permission requests.
+Signal-side approval flow for agent permission requests.
 
-When a session_prompt stream yields a permission_request notification, the
-gateway delegates to ApprovalCoordinator, which sends a yes/no prompt to Signal
-and waits for a reply before resolving the permission via ACP.
+ApprovalCoordinator sends a yes/no prompt to Signal and waits for the reply,
+then reports the decision through a PermissionResolver.
 
-NOTE: goosed v1.30.0 does not surface permission_request events via /reply and
-does not implement resolve_permission. This module is fully wired for when that
-support lands. resolve_permission() calls are silently skipped in the interim.
+Not wired into the gateway at the moment: it is kept as tested, standalone
+logic for the Claude Code channel permission relay (M2) and ACP
+session/request_permission (M3). See docs/roadmap/plan.toml.
 """
 
 import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Protocol
 
-from .acp_client import AcpClient
 from .session_map import ConversationKey
 from .signal_client import SignalClient
 
 log = logging.getLogger(__name__)
 
+
+class PermissionResolver(Protocol):
+    async def resolve_permission(self, session_id: str, request_id: str, allow: bool) -> None: ...
+
 _APPROVAL_PROMPT = (
-    "\u26a0\ufe0f  Goose wants to run:\n"
+    "\u26a0\ufe0f  The agent wants to run:\n"
     "    {tool_name}\n"
     "    {args_summary}\n\n"
     'Reply "yes" to approve, "no" to deny.\n'
     "Expires in {timeout_minutes} minutes."
 )
-_TIMEOUT_MESSAGE = "Approval timed out — Goose request denied automatically."
+_TIMEOUT_MESSAGE = "Approval timed out — request denied automatically."
 _WAITING_MESSAGE = 'Waiting for "yes" or "no".'
-_DESKTOP_MESSAGE = "This permission was answered in Goose Desktop."
+_DESKTOP_MESSAGE = "This permission was answered elsewhere."
 
 
 @dataclass
@@ -44,7 +47,7 @@ class ApprovalCoordinator:
     def __init__(
         self,
         signal: SignalClient,
-        acp: AcpClient,
+        acp: PermissionResolver,
         timeout: timedelta = timedelta(minutes=30),
     ) -> None:
         self._signal = signal
@@ -119,7 +122,7 @@ class ApprovalCoordinator:
             return True
         else:
             await self._signal.send(signal_conversation.identifier, _WAITING_MESSAGE)
-            return True  # consumed — don't forward to Goose
+            return True  # consumed — not a message for the agent
 
     async def handle_external_resolution(
         self,
@@ -128,7 +131,7 @@ class ApprovalCoordinator:
         allow: bool,
     ) -> None:
         """
-        Called when Desktop resolves a permission that was being awaited on Signal.
+        Called when another client resolves a permission that was being awaited on Signal.
         Cancels the pending wait and notifies Signal.
         """
         for conv_key, pending in list(self._pending.items()):
@@ -145,8 +148,8 @@ class ApprovalCoordinator:
             await self._acp.resolve_permission(session_id, request_id, allow)
         except NotImplementedError:
             log.debug(
-                "resolve_permission not supported by goosed v1.30.0 — "
-                "skipping ACP call (session=%s request=%s allow=%s)",
+                "resolve_permission not supported by this resolver — "
+                "skipping (session=%s request=%s allow=%s)",
                 session_id,
                 request_id,
                 allow,

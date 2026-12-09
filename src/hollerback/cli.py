@@ -91,20 +91,16 @@ def start(ctx, account, detach, log_level):
 
     gw = Gateway(
         signal_account=acct,
-        session_map_path=cfg.sessions.storage,
         pairing_path=cfg.pairing.storage,
         dm_policy=cfg.access.dm_policy,
         allowed_users=cfg.access.allowed_users or None,
         code_ttl_minutes=cfg.pairing.code_ttl_minutes,
         home_conversation=cfg.home_conversation,
-        acp_enabled=cfg.acp.enabled,
         mcp_enabled=cfg.mcp.enabled,
         mcp_host=cfg.mcp.host,
         mcp_port=cfg.mcp.port,
         mcp_agents=cfg.mcp.agents,
         mcp_style_prompt=cfg.signal.style_prompt,
-        signal_provider=cfg.signal.provider,
-        signal_model=cfg.signal.model,
         signal_cli_host=cfg.daemon.signal_cli_host,
         signal_cli_port=cfg.daemon.signal_cli_port,
     )
@@ -131,7 +127,7 @@ def _start_detached():
     unit_dst.parent.mkdir(parents=True, exist_ok=True)
     unit_dst.write_text(
         "[Unit]\n"
-        "Description=Goose Signal Gateway\n"
+        "Description=hollerback Signal gateway\n"
         "Documentation=https://github.com/theronconrey/hollerback\n"
         "After=network-online.target\n"
         "Wants=network-online.target\n"
@@ -311,67 +307,12 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
         check("Signal SSE stream opens", False,
               "signal-cli daemon must be running")
 
-    # 8. goosed binary (warning — not a hard fail)
-    goosed_bin = shutil.which("goosed") or shutil.which("goose")
-    check("goose/goosed binary found (optional)",
-          bool(goosed_bin),
-          goosed_bin or "not found — install Goose Desktop or goose CLI")
-
-    # 9. goosed reachable
-    try:
-        from .goosed_client import discover_goosed
-        gcfg = discover_goosed()
-        check("goosed reachable", True, f"port {gcfg.port}")
-        goosed_cfg = gcfg
-    except Exception as e:
-        check("goosed reachable", False,
-              "start Goose Desktop or run goosed manually")
-        goosed_cfg = None
-
-    # 10. ACP initialize
-    if goosed_cfg:
-        try:
-            from .acp_client import AcpClient
-
-            async def _init():
-                async with AcpClient(goosed_cfg) as c:
-                    return await c.initialize()
-
-            result = asyncio.run(_init())
-            check("ACP initialize", result.healthy)
-        except Exception as e:
-            check("ACP initialize", False, str(e))
-    else:
-        check("ACP initialize", False, "skipped (goosed not reachable)")
-
-    # 11. Test session create
-    if goosed_cfg:
-        try:
-            from .acp_client import AcpClient
-
-            async def _session():
-                async with AcpClient(goosed_cfg) as c:
-                    sid = await c.session_new(cwd=str(Path.home()))
-                    return sid
-
-            sid = asyncio.run(_session())
-            check("Test session create", bool(sid), sid)
-        except Exception as e:
-            check("Test session create", False, str(e))
-    else:
-        check("Test session create", False, "skipped (goosed not reachable)")
-
-    # 12. Metadata (goosed v1.30.0 doesn't support it — note limitation)
-    check("Session metadata (display_name)",
-          False,
-          "goosed v1.30.0 lacks metadata field — upstream issue pending")
-
-    # 13. systemd unit installed
+    # 8. systemd unit installed
     unit = Path.home() / ".config" / "systemd" / "user" / "hollerback.service"
     check("systemd unit installed", unit.exists(),
           str(unit) if unit.exists() else "run: hollerback start --detach")
 
-    # 14. systemd unit active
+    # 9. systemd unit active
     result = subprocess.run(
         ["systemctl", "--user", "is-active", "hollerback"],
         capture_output=True, text=True
@@ -380,7 +321,7 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
     check("systemd unit active", active,
           "" if active else "run: hollerback start --detach")
 
-    # 15. pairing approvals (informational; review after upgrading, see README)
+    # 10. pairing approvals (informational; review after upgrading, see README)
     if cfg.access.dm_policy == "pairing":
         try:
             from .pairing import PairingStore
@@ -391,7 +332,7 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
         except Exception as e:
             check("pairing approvals", False, f"cannot read {cfg.pairing.storage}: {e}")
 
-    # 16. home_conversation in allowed_users
+    # 11. home_conversation in allowed_users
     hc = cfg.home_conversation
     if hc:
         in_list = (
@@ -416,30 +357,6 @@ def _java_major(version_line: str) -> int | None:
 
 
 # ── sessions ──────────────────────────────────────────────────────────────────
-
-@cli.command("sessions")
-@click.pass_context
-def sessions_cmd(ctx):
-    """List ACP sessions created by the gateway."""
-    config_path: Path = ctx.obj["config_path"]
-    cfg = _load_or_exit(config_path)
-
-    async def _list():
-        from .session_map import SessionMap
-        sm = await SessionMap.load(cfg.sessions.storage)
-        return await sm.all()
-
-    mapping = asyncio.run(_list())
-
-    if not mapping:
-        console.print("[dim]No sessions.[/dim]")
-        return
-
-    table = Table("Signal conversation", "ACP session_id")
-    for conv_key, session_id in sorted(mapping.items()):
-        table.add_row(conv_key, session_id)
-    console.print(table)
-
 
 # ── pairing ───────────────────────────────────────────────────────────────────
 
@@ -574,13 +491,6 @@ def setup(ctx):
         missing.append("java")
     else:
         console.print("[green]✓[/green] java found")
-
-    goose_bin = shutil.which("goosed") or shutil.which("goose")
-    if not goose_bin:
-        console.print("[yellow]⚠[/yellow] goose/goosed not found — "
-                      "install Goose Desktop or goose CLI for full functionality")
-    else:
-        console.print(f"[green]✓[/green] goose found: {goose_bin}")
 
     if missing:
         err_console.print(f"\n[red]Missing required tools: {', '.join(missing)}[/red]")

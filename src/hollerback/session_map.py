@@ -1,5 +1,7 @@
 """
-Persistent mapping from Signal conversation → goosed session ID.
+Persistent mapping from Signal conversation → agent session ID.
+
+Not used by the gateway at the moment; kept for the ACP backend (M3).
 
 Backed by a JSON file. Atomic writes (tmp + rename). Loaded once at startup,
 kept in memory, flushed on every change.

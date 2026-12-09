@@ -90,7 +90,7 @@ def test_doctor_never_sees_a_host_httpx_rejects(tmp_path):
 
 def test_bad_config_reports_error_instead_of_crashing(tmp_path):
     path = write_raw(tmp_path, {"signal_cli_host": "http://box"})
-    result = CliRunner().invoke(cli, ["--config", str(path), "sessions"])
+    result = CliRunner().invoke(cli, ["--config", str(path), "pairing", "list"])
     assert result.exit_code == 1
     assert "Config error" in result.output
 

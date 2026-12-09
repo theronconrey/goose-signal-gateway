@@ -52,7 +52,6 @@ rewrite as prose and resend.\
 class Identity(TypedDict):
     account: str
     mode: str
-    goosed_connected: bool
 
 
 class Contact(TypedDict):
@@ -94,7 +93,6 @@ def build_mcp_server(
     agents: list[tuple[str, str]],
     host: str,
     port: int,
-    goosed_connected: bool = False,
     style_prompt: str | None = None,
 ) -> FastMCP:
     """
@@ -107,7 +105,6 @@ def build_mcp_server(
     agents:           list of (name, key) tuples; empty disables auth
     host:             host the server binds to (used for OAuth metadata URLs)
     port:             port to listen on
-    goosed_connected: whether goosed is currently reachable
     style_prompt:     optional extra style guidance appended to the
                       send_signal_message tool description (always in context)
     """
@@ -155,7 +152,6 @@ def build_mcp_server(
         return {
             "account": signal_account,
             "mode": mode,
-            "goosed_connected": goosed_connected,
         }
 
     @mcp.tool()

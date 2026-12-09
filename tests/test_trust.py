@@ -159,3 +159,29 @@ def test_allowed_users_must_be_e164(tmp_path, entry):
 @pytest.mark.parametrize("entry", ["+6837012", "+2908999", "+15551234567", "+447911123456"])
 def test_allowed_users_accepts_valid_e164(tmp_path, entry):
     assert _load_access(tmp_path, {"allowed_users": [entry]}).access.allowed_users == [entry]
+
+
+def test_legacy_goosed_config_keys_load_with_one_warning(tmp_path, caplog):
+    import logging
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({
+        "daemon": {"account": "+15550000000"},
+        "acp": {"enabled": True, "url": None, "manage_goosed": False},
+        "signal": {"style_prompt": "be brief", "provider": "mistral", "model": "mistral-medium"},
+    }))
+    with caplog.at_level(logging.WARNING, logger="hollerback.config"):
+        cfg = load_config(path)
+    assert cfg.signal.style_prompt == "be brief"
+    warnings = [r for r in caplog.records if "goosed" in r.getMessage()]
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert "acp" in msg and "signal.provider" in msg and "signal.model" in msg
+
+
+def test_legacy_goosed_keys_not_written_back(tmp_path):
+    from hollerback.config import save_config
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"acp": {"enabled": True}, "signal": {"provider": "x"}}))
+    save_config(load_config(path), path)
+    raw = yaml.safe_load(path.read_text())
+    assert "acp" not in raw and "provider" not in raw.get("signal", {})

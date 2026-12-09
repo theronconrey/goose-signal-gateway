@@ -6,6 +6,7 @@ Atomic writes. Missing keys fall back to defaults.
 """
 
 import ipaddress
+import logging
 import re
 import os
 import tempfile
@@ -156,13 +157,6 @@ class AgentEntry:
 
 
 @dataclass
-class AcpConfig:
-    enabled: bool = True
-    url: str | None = None           # None = auto-discover via /proc
-    manage_goosed: bool = False
-
-
-@dataclass
 class AccessConfig:
     dm_policy: Literal["pairing", "allowlist", "open"] = "pairing"
     allowed_users: list[str] = field(default_factory=list)
@@ -203,16 +197,11 @@ class McpConfig:
 @dataclass
 class SignalConfig:
     style_prompt: str | None = None
-    # Optional overrides for the ACP auto-reply path. When unset, hollerback
-    # mirrors whatever goosed was launched with (GOOSE_PROVIDER / GOOSE_MODEL).
-    provider: str | None = None
-    model: str | None = None
 
 
 @dataclass
 class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
-    acp: AcpConfig = field(default_factory=AcpConfig)
     access: AccessConfig = field(default_factory=AccessConfig)
     pairing: PairingConfig = field(default_factory=PairingConfig)
     sessions: SessionsConfig = field(default_factory=SessionsConfig)
@@ -221,6 +210,21 @@ class Config:
     mcp: McpConfig = field(default_factory=McpConfig)
     signal: SignalConfig = field(default_factory=SignalConfig)
     home_conversation: str | None = None
+
+
+def _warn_legacy_goosed_keys(raw: dict) -> list[str]:
+    """Keys from the goosed era (removed in 0.2.0; goosed's REST API was removed
+    in Goose 1.42). They are ignored, with one warning, so old configs still load."""
+    found = []
+    if "acp" in raw:
+        found.append("acp")
+    sg = raw.get("signal") or {}
+    found += [f"signal.{k}" for k in ("provider", "model") if k in sg]
+    if found:
+        logging.getLogger(__name__).warning(
+            "Ignoring config keys from the goosed integration, which was removed in 0.2.0: %s. "
+            "You can delete them from config.yaml.", ", ".join(found))
+    return found
 
 
 def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
@@ -233,7 +237,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         return Path(os.path.expanduser(val)) if val else default
 
     d = raw.get("daemon", {})
-    a = raw.get("acp", {})
+    _warn_legacy_goosed_keys(raw)
     ac = raw.get("access", {})
     p = raw.get("pairing", {})
     s = raw.get("sessions", {})
@@ -255,11 +259,6 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
             account=d.get("account", ""),
             signal_cli_host=normalize_signal_cli_host(d.get("signal_cli_host")),
             signal_cli_port=normalize_signal_cli_port(d.get("signal_cli_port")),
-        ),
-        acp=AcpConfig(
-            enabled=a.get("enabled", True),
-            url=a.get("url"),
-            manage_goosed=a.get("manage_goosed", False),
         ),
         access=AccessConfig(
             dm_policy=_dm_policy(ac.get("dm_policy")),
@@ -289,8 +288,6 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         ),
         signal=SignalConfig(
             style_prompt=sg.get("style_prompt"),
-            provider=sg.get("provider"),
-            model=sg.get("model"),
         ),
         home_conversation=raw.get("home_conversation"),
     )
@@ -303,11 +300,6 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "account": config.daemon.account,
             "signal_cli_host": config.daemon.signal_cli_host,
             "signal_cli_port": config.daemon.signal_cli_port,
-        },
-        "acp": {
-            "enabled": config.acp.enabled,
-            "url": config.acp.url,
-            "manage_goosed": config.acp.manage_goosed,
         },
         "access": {
             "dm_policy": config.access.dm_policy,
@@ -335,8 +327,6 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
         },
         "signal": {
             "style_prompt": config.signal.style_prompt,
-            "provider": config.signal.provider,
-            "model": config.signal.model,
         },
         "home_conversation": config.home_conversation,
     }

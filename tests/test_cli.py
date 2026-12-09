@@ -58,31 +58,6 @@ def test_doctor_config_check_passes(tmp_path):
 
 # ── sessions ──────────────────────────────────────────────────────────────────
 
-def test_sessions_empty(tmp_path):
-    cfg_path = write_config(tmp_path)
-    runner = make_runner()
-    result = runner.invoke(cli, ["--config", str(cfg_path), "sessions"])
-    assert result.exit_code == 0
-    assert "No sessions" in result.output
-
-
-def test_sessions_lists_map(tmp_path):
-    import json
-    cfg_path = write_config(tmp_path)
-    sessions_path = tmp_path / "sessions.json"
-    # Write directly — avoids async inside sync test
-    sessions_path.write_text(json.dumps({"dm:+1111": "session_abc"}))
-    sessions_path.chmod(0o600)
-
-    runner = make_runner()
-    result = runner.invoke(cli, ["--config", str(cfg_path), "sessions"])
-    assert result.exit_code == 0
-    assert "+1111" in result.output
-    assert "session_abc" in result.output
-
-
-# ── pairing ───────────────────────────────────────────────────────────────────
-
 def test_pairing_list_empty(tmp_path):
     cfg_path = write_config(tmp_path)
     runner = make_runner()
@@ -190,3 +165,13 @@ def test_pairing_commands_report_corrupt_file_cleanly(tmp_path):
     assert result.exit_code == 1
     assert "Pairing store error" in result.output
     assert not isinstance(result.exception, Exception) or isinstance(result.exception, SystemExit)
+
+
+def test_doctor_has_no_goosed_checks(tmp_path):
+    from hollerback.cli import _run_doctor
+    cfg_path = tmp_path / "config.yaml"
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    save_config(cfg, cfg_path)
+    labels = " ".join(label.lower() for label, _, _ in _run_doctor(cfg_path))
+    assert "goose" not in labels and "acp" not in labels

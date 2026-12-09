@@ -466,6 +466,11 @@ paths = ["src/hollerback", "tests"]
   run = "uv run pytest -q -k channel_drops_untrusted"
 
   [[goal.check]]
+  id = "discover"
+  desc = "test *channel_handles_server_discover*: server/discover gets an error so Claude Code falls back to initialize, and initialize never negotiates 2026-07-28 (G2.1 finding 1)"
+  run = "uv run pytest -q -k channel_handles_server_discover"
+
+  [[goal.check]]
   id = "tests"
   desc = "full suite passes"
   run = "uv run pytest -q"
@@ -512,6 +517,11 @@ paths = ["src/hollerback", "tests"]
   run = "uv run pytest -q -k permission_relay_verdict_parse"
 
   [[goal.check]]
+  id = "reply-tool"
+  desc = "test *permission_relay_reply_tool*: a relayed prompt for the channel's own reply tool is handled like any other (G2.1 finding 3)"
+  run = "uv run pytest -q -k permission_relay_reply_tool"
+
+  [[goal.check]]
   id = "tests"
   desc = "full suite passes"
   run = "uv run pytest -q"
@@ -519,7 +529,7 @@ paths = ["src/hollerback", "tests"]
   [[goal.check]]
   id = "live"
   kind = "manual"
-  desc = "real Claude Code session: a Bash permission prompt approved from the owner's phone, and another denied; paste transcript excerpts"
+  desc = "real Claude Code session: a tool call that actually prompts (e.g. writing a file; read-only commands like date don't prompt, G2.1 finding 4) approved from the owner's phone, and another denied; paste transcript excerpts"
 
 [[goal]]
 id = "G2.6"
@@ -551,6 +561,11 @@ paths = ["src/hollerback/cli.py", "README.md", "tests"]
   id = "setup"
   desc = "test *setup_prints_channel_config*"
   run = "uv run pytest -q -k setup_prints_channel_config"
+
+  [[goal.check]]
+  id = "reply-allow"
+  desc = "test *setup_prints_reply_allow_rule*: setup prints the rule to allowlist the channel's reply tool, so the owner isn't asked to approve every reply (G2.1 finding 3)"
+  run = "uv run pytest -q -k setup_prints_reply_allow_rule"
 
   [[goal.check]]
   id = "readme"

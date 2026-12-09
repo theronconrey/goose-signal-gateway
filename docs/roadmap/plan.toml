@@ -19,7 +19,7 @@
 
 [meta]
 version = 1
-updated = "2026-12-08"
+updated = "2026-12-08"  # M2 rolled at the M1 exit gate
 context = "docs/roadmap/README.md"
 
 # ============================================================== milestones
@@ -37,7 +37,7 @@ status = "active"
 [[milestone]]
 id = "M2"
 title = "Claude Code channel: push Signal into a running session"
-status = "planned"
+status = "active"
 
 [[milestone]]
 id = "M3"
@@ -367,63 +367,228 @@ paths = ["src", "tests", "pyproject.toml"]
   kind = "manual"
   desc = "M2 has been rolled: G2.0 detailed the M2 goals and M2 is marked active"
 
-# ============================================================== M2 (draft)
+# ============================================================== M2
+# Rolled 2026-12-08 at the M1 exit gate. Contract source: Claude Code channels
+# reference (code.claude.com/docs/en/channels-reference.md), research preview.
+# Re-check the contract in G2.1 before building on it.
 
 [[goal]]
 id = "G2.0"
 milestone = "M2"
 title = "Detail M2"
-outcome = "M2 draft goals are rewritten with concrete checks against the then-current Claude Code channels contract; spike findings from G2.1 folded in."
-draft = true
+outcome = "M2 goals have concrete checks against the current Claude Code channels contract; the owner has approved the plan."
+review = "none"
+paths = ["docs/roadmap/plan.toml"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "M2 has no draft goals left"
+  run = "python3 scripts/gate.py lint --no-drafts-in M2"
+
+  [[goal.check]]
+  id = "owner-ok"
+  kind = "manual"
+  desc = "the owner approved the detailed M2 plan"
 
 [[goal]]
 id = "G2.1"
 milestone = "M2"
 title = "Spike: minimal stdio channel in a real Claude Code session"
-outcome = "A throwaway stdio MCP server declaring experimental['claude/channel'] pushes a fixed notifications/claude/channel event that appears in a live session started with --dangerously-load-development-channels. Records the Claude Code version and any contract drift."
-draft = true
+outcome = "A throwaway stdio MCP server declaring experimental['claude/channel'] pushes one notifications/claude/channel event into a live session started with --dangerously-load-development-channels. Findings (Claude Code version, contract drift, meta-key behaviour, permission relay availability) are written to docs/roadmap/decisions/channel-spike.md, and later M2 checks are corrected if the contract moved."
+depends = ["G2.0"]
+review = "none"
+paths = ["docs/roadmap/decisions/channel-spike.md"]
+
+  [[goal.check]]
+  id = "decision-record"
+  desc = "spike findings recorded"
+  run = "grep -q 'Claude Code version' docs/roadmap/decisions/channel-spike.md"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "the pushed event appeared in a real interactive Claude Code session; paste the version and transcript excerpt"
 
 [[goal]]
 id = "G2.2"
 milestone = "M2"
-title = "Daemon exposes an authenticated local inbound stream"
-outcome = "The hollerback daemon streams inbound messages from paired senders only (SSE on the MCP port, Bearer agent key). Unpaired senders never reach the stream."
-draft = true
+title = "MCP requires auth; daemon exposes an authenticated inbound stream"
+outcome = "The MCP server refuses to start with no mcp.agents (closes the no-auth backlog item). The daemon exposes an SSE endpoint on the MCP port that streams inbound messages from trusted senders only, to callers holding an agent key. Untrusted senders never reach the stream."
+depends = ["G2.1"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "no-agents-refused"
+  desc = "test *mcp_refuses_no_agents*: start fails with a clear error when mcp.agents is empty"
+  run = "uv run pytest -q -k mcp_refuses_no_agents"
+
+  [[goal.check]]
+  id = "stream-auth"
+  desc = "test *inbound_stream_requires_auth*: missing or wrong key is 401, right key streams"
+  run = "uv run pytest -q -k inbound_stream_requires_auth"
+
+  [[goal.check]]
+  id = "stream-trusted"
+  desc = "test *inbound_stream_trusted_only*: untrusted or revoked senders never appear on the stream"
+  run = "uv run pytest -q -k inbound_stream_trusted_only"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G2.3"
 milestone = "M2"
 title = "`hollerback channel` stdio command"
-outcome = "Claude Code spawns `hollerback channel`; it subscribes to the daemon stream and emits notifications/claude/channel with meta keys chat_id, sender_name, sender_aci (letters/digits/underscores only). Sender re-checked against pairing in the shim."
-draft = true
+outcome = "Claude Code spawns `hollerback channel`; it declares experimental['claude/channel'], subscribes to the daemon stream with an agent key, and emits notifications/claude/channel with meta keys chat_id and sender_aci (letters, digits, underscores only). It re-checks the sender against the trust policy before emitting."
+depends = ["G2.2"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "cli"
+  desc = "the command exists"
+  run = "uv run hollerback channel --help >/dev/null"
+
+  [[goal.check]]
+  id = "capability"
+  desc = "test *channel_capability*: initialize response declares experimental claude/channel"
+  run = "uv run pytest -q -k channel_capability"
+
+  [[goal.check]]
+  id = "notification"
+  desc = "test *channel_notification_meta*: method name, content and meta keys match the contract; no hyphenated keys"
+  run = "uv run pytest -q -k channel_notification_meta"
+
+  [[goal.check]]
+  id = "untrusted"
+  desc = "test *channel_drops_untrusted*: nothing is emitted for an untrusted sender"
+  run = "uv run pytest -q -k channel_drops_untrusted"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G2.4"
 milestone = "M2"
 title = "Channel reply tool"
-outcome = "A `reply` tool (chat_id, text) sends through the daemon and the existing signal_lint contract."
-draft = true
+outcome = "The channel exposes a `reply` tool (chat_id, text) that sends through the daemon with the same trust check and signal_lint contract as send_signal_message."
+depends = ["G2.3"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "test *channel_reply_lint*: structural Markdown is rejected with the same error as send_signal_message"
+  run = "uv run pytest -q -k channel_reply_lint"
+
+  [[goal.check]]
+  id = "trusted"
+  desc = "test *channel_reply_to_trusted_only*: replies to an untrusted chat_id are refused"
+  run = "uv run pytest -q -k channel_reply_to_trusted_only"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G2.5"
 milestone = "M2"
-title = "Permission relay"
-outcome = "With experimental['claude/channel/permission'], permission_request events go to the owner's Signal; 'yes <id>' / 'no <id>' from the owner's ACI becomes notifications/claude/channel/permission. Non-owner replies are ignored. Built on approvals.py."
-draft = true
+title = "Permission relay to the owner"
+outcome = "With experimental['claude/channel/permission'] declared, permission_request events go to the owner's Signal (new config: access.owner, an ACI). 'yes <id>' or 'no <id>' from the owner's ACI becomes notifications/claude/channel/permission; replies from anyone else are ignored; no answer within the timeout means no verdict is sent (the terminal prompt stays). Built on approvals.py."
+depends = ["G2.4"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "owner-only"
+  desc = "test *permission_relay_owner_only*: a trusted non-owner's 'yes <id>' is ignored"
+  run = "uv run pytest -q -k permission_relay_owner_only"
+
+  [[goal.check]]
+  id = "parse"
+  desc = "test *permission_relay_verdict_parse*: yes/no with the 5-letter id, case-insensitive; unknown ids dropped"
+  run = "uv run pytest -q -k permission_relay_verdict_parse"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "real Claude Code session: a Bash permission prompt approved from the owner's phone, and another denied; paste transcript excerpts"
 
 [[goal]]
 id = "G2.6"
 milestone = "M2"
+title = "Graceful shutdown actually runs"
+outcome = "SIGINT/SIGTERM runs Gateway.stop() to completion (drain, 'stopping' notice, close) before the loop exits (backlog item found in G1.3 review). Long-running channel sessions depend on clean restarts."
+depends = ["G2.0"]
+paths = ["src/hollerback/cli.py", "src/hollerback/gateway.py", "tests"]
+
+  [[goal.check]]
+  id = "drain"
+  desc = "test *shutdown_runs_stop*: signal handling awaits stop(); in-flight handlers finish and the notice is sent"
+  run = "uv run pytest -q -k shutdown_runs_stop"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G2.7"
+milestone = "M2"
 title = "Setup and docs for Claude Code"
-outcome = "`hollerback setup` prints the .mcp.json entry and launch command; README covers the research-preview limits (dev flag, interactive only, session must be running)."
-draft = true
+outcome = "`hollerback setup` prints the .mcp.json entry and launch command for the channel, and its existing client instructions work as printed (found in G1.6 review: the Goose Desktop header uses a shell $(cat ...) a GUI field can't expand, and the Claude CLI command lacks --transport http). README documents the channel and its research-preview limits (development flag, interactive sessions only, session must be running)."
+depends = ["G2.5"]
+paths = ["src/hollerback/cli.py", "README.md", "tests"]
+
+  [[goal.check]]
+  id = "setup"
+  desc = "test *setup_prints_channel_config*"
+  run = "uv run pytest -q -k setup_prints_channel_config"
+
+  [[goal.check]]
+  id = "readme"
+  desc = "README covers the development flag"
+  run = "grep -q 'dangerously-load-development-channels' README.md"
 
 [[goal]]
 id = "G2.GATE"
 milestone = "M2"
 title = "M2 exit gate"
-outcome = "All M2 goals closed, live end-to-end evidence (inbound, reply, permission allow and deny), M3 rolled."
-draft = true
+outcome = "All M2 goals closed, a full regression sweep passes at one commit, live end-to-end evidence (inbound, reply, permission allow and deny), 0.3.0 built, M3 rolled."
+depends = ["G2.1", "G2.2", "G2.3", "G2.4", "G2.5", "G2.6", "G2.7"]
+paths = ["src", "tests", "pyproject.toml"]
+
+  [[goal.check]]
+  id = "verify"
+  desc = "all other M2 goals closed and none regressed"
+  run = "python3 scripts/gate.py verify --milestone M2 --exclude G2.GATE"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "version"
+  desc = "version bumped"
+  run = "grep -q '^version = \"0.3.0\"' pyproject.toml"
+
+  [[goal.check]]
+  id = "build"
+  desc = "sdist and wheel build"
+  run = "uv build --out-dir \"$(mktemp -d)\""
+
+  [[goal.check]]
+  id = "roll"
+  kind = "manual"
+  desc = "M3 has been rolled: G3.0 detailed the M3 goals and M3 is marked active"
 
 # ============================================================== M3 (draft)
 
@@ -480,7 +645,7 @@ draft = true
 id = "G3.GATE"
 milestone = "M3"
 title = "M3 exit gate"
-outcome = "All M3 goals closed, live evidence against claude-agent-acp and goose serve, 0.3.0 built."
+outcome = "All M3 goals closed, live evidence against claude-agent-acp and goose serve, 0.4.0 built."
 draft = true
 
 # ============================================================== M4 (parked)
@@ -517,10 +682,5 @@ title = "systemd/hollerback.service hardcodes ExecStart=/home/theron/Projects/Pe
 title = "Dead config: logging.file is never wired to a handler; stream.* and sessions.storage are unused since G1.1 but setup still writes them (found in G1.1 review)"
 
 [[backlog]]
-title = "SECURITY: with no mcp.agents configured the MCP server runs without authentication; if mcp.host is not loopback anyone who can reach it can read messages and send as the gateway. Refuse to start (or warn loudly) when agents is empty, at least off loopback (found in G1.1 review)"
-
-[[backlog]]
 title = "parse_envelope excludes the gateway's own account by number only; also exclude its own ACI (fetch via signal-cli at start) (found in G1.5 review)"
 
-[[backlog]]
-title = "Graceful shutdown never runs in production: cli `_shutdown` does loop.create_task(gw.stop()) then loop.stop() immediately, so no drain and no 'stopping' notice (found in G1.3 review; repro /tmp/claude-1000/g13/repro_cli_shutdown.py)"

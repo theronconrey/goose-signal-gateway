@@ -294,11 +294,13 @@ async def test_pairing_policy_still_issues_codes(tmp_path):
 
 
 async def _flood_then_redeliver(gw, signal):
+    # trusted message first, then enough untrusted traffic to fill a shared
+    # 1000-entry cache, then redelivery: a shared cache would have evicted it
     await drive(gw, signal, None, [])
-    for i in range(1001):
-        await gw._handle(msg("+9999", f"spam {i}", ts=10_000 + i))
     trusted = msg("+1111", "real message", ts=42)
     await gw._handle(trusted)
+    for i in range(1001):
+        await gw._handle(msg("+9999", f"spam {i}", ts=10_000 + i))
     await gw._handle(trusted)  # signal-cli redelivery
     return [m for m in await gw._buffer.get() if m["phone_number"] == "+1111"]
 

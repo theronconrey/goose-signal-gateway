@@ -380,7 +380,17 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
     check("systemd unit active", active,
           "" if active else "run: hollerback start --detach")
 
-    # 15. home_conversation in allowed_users
+    # 15. pairing approvals (informational; review after upgrading, see README)
+    if cfg.access.dm_policy == "pairing":
+        try:
+            approved = _pairing_store(cfg).list_approved()
+            check("pairing approvals", True,
+                  (", ".join(approved) + " — run `hollerback pairing revoke <number>` for any you don't expect")
+                  if approved else "none")
+        except Exception as e:
+            check("pairing approvals", False, f"cannot read {cfg.pairing.storage}: {e}")
+
+    # 16. home_conversation in allowed_users
     hc = cfg.home_conversation
     if hc:
         in_list = (
@@ -451,9 +461,17 @@ def _pairing_store(cfg: Config):
 @pairing.command("list")
 @click.pass_context
 def pairing_list(ctx):
-    """List pending pairing codes."""
+    """List pending pairing codes and approved senders."""
     cfg = _load_or_exit(ctx.obj["config_path"])
     store = _pairing_store(cfg)
+    approved = store.list_approved()
+    if approved:
+        table = Table("Approved via pairing", "Also in access.allowed_users")
+        for number in approved:
+            table.add_row(number, "yes" if number in cfg.access.allowed_users else "")
+        console.print(table)
+    else:
+        console.print("[dim]No pairing approvals.[/dim]")
     pending = store.list_pending()
     if not pending:
         console.print("[dim]No pending codes.[/dim]")

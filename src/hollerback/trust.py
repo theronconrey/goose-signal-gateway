@@ -33,6 +33,10 @@ class TrustPolicy:
         # stale pairing.json can never widen an allowlist.
         self.pairing = pairing if policy == "pairing" else None
 
+    @property
+    def allowed_users(self) -> frozenset[str]:
+        return self._allowed
+
     def is_trusted(self, sender: str) -> bool:
         if self.policy == "open":
             return True

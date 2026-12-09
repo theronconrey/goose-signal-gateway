@@ -126,3 +126,53 @@ def test_list_pending_shows_open_codes(store):
     assert len(pending) == 2
     sources = {p.source for p in pending}
     assert sources == {"+1001", "+1002"}
+
+
+# ── G1.7 F6/F7: corrupt file and cross-process locking ───────────────────────
+
+def test_corrupt_file_at_startup_fails_loudly(tmp_path):
+    from hollerback.pairing import PairingFileError
+    path = tmp_path / "p.json"
+    path.write_text("{not json")
+    with pytest.raises(PairingFileError):
+        PairingStore(path)
+
+
+def test_corrupt_file_at_runtime_keeps_state_and_never_overwrites(tmp_path):
+    from hollerback.pairing import PairingFileError
+    path = tmp_path / "p.json"
+    s = PairingStore(path)
+    s.approve(s.request_code("+1111"))
+    path.write_text('{"approved": ["+1111"')  # operator mid-edit
+    assert s.is_approved("+1111")             # last good state kept
+    with pytest.raises(PairingFileError):
+        s.request_code("+2222")
+    assert path.read_text() == '{"approved": ["+1111"'  # untouched
+    path.write_text(json.dumps({"approved": [], "pending": []}))  # fixed
+    assert not s.is_approved("+1111")
+    assert s.request_code("+2222") is not None
+
+
+def test_cli_revoke_waits_for_gateway_critical_section(tmp_path):
+    import threading
+    path = tmp_path / "p.json"
+    gateway_store = PairingStore(path)
+    gateway_store.approve(gateway_store.request_code("+1111"))
+    cli_store = PairingStore(path)
+
+    done = threading.Event()
+    def revoke():
+        cli_store.revoke_approval("+1111")
+        done.set()
+
+    with gateway_store._locked():
+        gateway_store._refresh()            # gateway has read the file...
+        t = threading.Thread(target=revoke)
+        t.start()
+        assert not done.wait(0.3)           # ...CLI cannot write in between
+        gateway_store._pending.clear()
+        gateway_store._flush()              # gateway writes its view
+    t.join(5)
+    assert done.is_set()
+    assert not gateway_store.is_approved("+1111")
+    assert json.loads(path.read_text())["approved"] == []

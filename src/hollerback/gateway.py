@@ -101,6 +101,13 @@ class Gateway:
         if not is_loopback_host(self._signal_cli_host):
             log.warning(SIGNAL_CLI_REMOTE_WARNING)
         self._signal = SignalClient(self._signal_account, host=self._signal_cli_host, port=self._signal_cli_port)
+        if self._pairing is not None:
+            approved = self._pairing.list_approved()
+            log.info("dm_policy=pairing: %d config allowlisted, %d approved via pairing%s",
+                     len(self._trust.allowed_users), len(approved),
+                     f" ({', '.join(approved)})" if approved else "")
+        else:
+            log.info("dm_policy=%s", self._trust.policy)
         self._sessions = await SessionMap.load(self._session_map_path)
 
         if self._acp_enabled:

@@ -309,7 +309,8 @@ async def test_identity_live_status_on_error_and_stop():
     client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
     with pytest.raises(httpx.HTTPStatusError):
         [m async for m in client.subscribe()]
-    assert client.status.connected is False and "503" in client.status.last_error
+    assert client.status.connected is False
+    assert client.status.last_error == "signal-cli returned HTTP 503"  # no URL or host
 
     body = "event:receive\n" + "".join(
         f'data:{{"envelope":{{"sourceUuid":"a","timestamp":{i},"dataMessage":{{"message":"m"}}}}}}\n\n'
@@ -320,4 +321,38 @@ async def test_identity_live_status_on_error_and_stop():
     assert client.status.connected is True
     await gen.aclose()  # consumer stops reading (gateway shutdown)
     assert client.status.connected is False and client.status.last_error == "stopped"
+    await client.close()
+
+
+async def test_identity_live_error_text_hides_host_and_close_is_immediate():
+    import httpx
+    from hollerback.signal_client import SignalClient
+
+    def refuse(request):
+        raise httpx.ConnectError("All connection attempts failed", request=request)
+
+    client = SignalClient("+10000000000", host="signal.internal.example")
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    with pytest.raises(httpx.ConnectError):
+        [m async for m in client.subscribe()]
+    assert client.status.last_error == "cannot connect to signal-cli"
+    assert "internal" not in client.status.last_error
+
+    closed = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for i in range(100):
+                yield (f'event:receive\ndata:{{"envelope":{{"sourceUuid":"a","timestamp":{i},'
+                       f'"dataMessage":{{"message":"m"}}}}}}\n\n').encode()
+
+        async def aclose(self):
+            closed.append(True)
+
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Body())))
+    gen = client.subscribe()
+    await gen.__anext__()
+    await gen.aclose()
+    assert closed, "HTTP stream must close as soon as the subscriber stops"
     await client.close()

@@ -148,7 +148,7 @@ class Gateway:
 
     async def _run_loop(self):
         log.info("Gateway running. Subscribed to Signal SSE stream.")
-        while True:
+        while self._accepting:
             try:
                 async for msg in self._signal.subscribe():
                     if not self._accepting:
@@ -157,6 +157,8 @@ class Gateway:
                     self._tasks.add(task)
                     task.add_done_callback(self._tasks.discard)
             except Exception as e:
+                if not self._accepting:
+                    break
                 log.warning("SSE stream error: %s — reconnecting in 5s", e)
                 await asyncio.sleep(5)
 

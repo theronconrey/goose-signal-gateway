@@ -11,6 +11,7 @@ being received." Use subscribe() to stream events instead.
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import logging
@@ -64,6 +65,20 @@ class StreamStatus:
         self.connected = False
         if error:
             self.last_error = error
+
+
+def _error_category(e: BaseException) -> str:
+    """Short reason for agents. The full exception (URLs, hosts) goes to the
+    log only: every MCP agent can read the status."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"signal-cli returned HTTP {e.response.status_code}"
+    if isinstance(e, (httpx.ConnectError, ConnectionError)):
+        return "cannot connect to signal-cli"
+    if isinstance(e, TimeoutError):
+        return "event stream idle too long"
+    if isinstance(e, httpx.HTTPError):
+        return "connection to signal-cli lost"
+    return "event stream error"
 
 
 def parse_envelope(env: dict, own_account: str) -> IncomingMessage | None:
@@ -199,14 +214,17 @@ class SignalClient:
         Skips receipts, typing indicators, and other envelope types.
         """
         try:
-            async for msg in self._subscribe():
-                yield msg
+            # aclosing: closing this generator closes the HTTP stream at once
+            async with contextlib.aclosing(self._subscribe()) as inner:
+                async for msg in inner:
+                    yield msg
             self.status.mark_disconnected("event stream ended")
         except (GeneratorExit, asyncio.CancelledError):
             self.status.mark_disconnected("stopped")
             raise
         except BaseException as e:
-            self.status.mark_disconnected(f"{type(e).__name__}: {e}" if str(e) else type(e).__name__)
+            log.warning("signal-cli event stream failed: %s", e)
+            self.status.mark_disconnected(_error_category(e))
             raise
 
     async def _subscribe(self) -> AsyncIterator[IncomingMessage]:

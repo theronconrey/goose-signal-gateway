@@ -182,3 +182,19 @@ async def test_start_logs_pairing_approvals_with_aci(tmp_path, caplog):
     with caplog.at_level(logging.INFO, logger="hollerback.gateway"):
         await gw.start()
     assert any("+1111" in r.getMessage() for r in caplog.records)
+
+
+async def test_run_loop_exits_after_stop(tmp_path):
+    # after stop(), the loop must not keep re-subscribing to the stream
+    gw = build_gateway(tmp_path)
+    calls = []
+
+    async def one_message():
+        calls.append(1)
+        yield msg("+1111", "hi", ts=len(calls))
+
+    gw._signal = mock_signal()
+    gw._signal.subscribe = one_message
+    gw._accepting = False
+    await asyncio.wait_for(gw._run_loop(), 1)
+    assert len(calls) <= 1

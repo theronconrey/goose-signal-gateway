@@ -370,5 +370,5 @@ def test_live_f2_junk_legacy_entry_not_offered_to_agents(tmp_path):
     path = tmp_path / "p.json"
     path.write_text(json.dumps({"approved": ["15551234567", "+15550001111", ACI_A], "pending": []}))
     contacts = TrustPolicy("pairing", pairing=PairingStore(path)).contacts()
-    numbers = {c["number"] for c in contacts}
-    assert "15551234567" not in numbers and "+15550001111" in numbers
+    assert {(c["number"], c["aci"]) for c in contacts} == {
+        (None, ACI_A), ("+15550001111", None)}  # junk appears as neither number nor aci

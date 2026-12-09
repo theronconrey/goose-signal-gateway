@@ -33,14 +33,20 @@ from . import PermissionCallback, PermissionRequest
 log = logging.getLogger(__name__)
 
 # the ACP session mode that asks before tool use; claude-agent-acp can start
-# in "auto", which never asks, so nothing would reach the owner's phone
+# in "auto", which never asks, so nothing would reach the owner's phone.
+# "agent" keeps whatever mode the agent chose, unchecked.
 DEFAULT_PERMISSION_MODE = "default"
+KEEP_AGENT_MODE = "agent"
 EXIT_POLL = 0.25  # seconds between checks that the agent process is alive
 STDERR_CHUNK = 65536
 
 
 class AgentExited(RuntimeError):
     pass
+
+
+class PermissionModeError(RuntimeError):
+    """The session can't be put in a mode that asks before using tools."""
 
 
 class _Client:
@@ -50,10 +56,14 @@ class _Client:
         self._backend = backend
 
     async def session_update(self, session_id, update, **kwargs):
+        kind = getattr(update, "session_update", None)
+        if kind == "current_mode_update":
+            self._backend._mode_changed(session_id, getattr(update, "current_mode_id", None))
+            return
         chunks = self._backend._collecting.get(session_id)
         if chunks is None:
             return
-        if getattr(update, "session_update", None) == "agent_message_chunk":
+        if kind == "agent_message_chunk":
             text = getattr(getattr(update, "content", None), "text", None)
             if text:
                 chunks.append(text)
@@ -75,6 +85,8 @@ class AcpStdioBackend:
         self._ask_permission = ask_permission
         self._permission_mode = permission_mode
         self._asking: dict[str, set[asyncio.Task]] = {}  # session id -> open permission asks
+        self._cancel_requested: set[str] = set()  # sessions whose running turn was cancelled
+        self._mode_fixes: set[asyncio.Task] = set()
         self._stack: contextlib.AsyncExitStack | None = None
         self._conn = None
         self._proc = None
@@ -184,6 +196,7 @@ class AcpStdioBackend:
         sid = await self._session(conn, exited, conversation)
         chunks: list[str] = []
         self._collecting[sid] = chunks
+        self._cancel_requested.discard(sid)  # a new turn
         turn = asyncio.ensure_future(conn.prompt(
             session_id=sid, prompt=[TextContentBlock(type="text", text=text)]))
         died = asyncio.ensure_future(exited.wait())
@@ -209,16 +222,33 @@ class AcpStdioBackend:
         return reply or None
 
     async def _set_mode(self, conn, resp) -> None:
-        """Put a new session in the prompting mode before its first prompt."""
+        """Put a new session in the prompting mode before its first prompt.
+        Fails closed: a session that can't be put in that mode is not used."""
         wanted, modes = self._permission_mode, resp.modes
-        if not wanted or modes is None or modes.current_mode_id == wanted:
+        if not wanted or wanted == KEEP_AGENT_MODE:
+            return
+        if modes is None:
+            raise PermissionModeError(
+                f"the agent reports no session modes, so hollerback can't make it ask before "
+                f"using tools; set agent.permission_mode: {KEEP_AGENT_MODE} to accept its own behaviour")
+        if modes.current_mode_id == wanted:
             return
         available = [m.id for m in modes.available_modes]
         if wanted not in available:
-            log.warning("Agent has no %r mode (has %s); it stays in %r and may use tools "
-                        "without asking", wanted, ", ".join(available), modes.current_mode_id)
-            return
+            raise PermissionModeError(
+                f"agent.permission_mode {wanted!r} is not one of the agent's modes "
+                f"({', '.join(available)})")
         await conn.set_session_mode(session_id=resp.session_id, mode_id=wanted)
+
+    def _mode_changed(self, session_id: str, mode: str | None) -> None:
+        """The agent switched a session's mode on its own: switch it back."""
+        wanted = self._permission_mode
+        if not wanted or wanted == KEEP_AGENT_MODE or mode == wanted or self._conn is None:
+            return
+        log.warning("Agent switched session %s to mode %r; setting it back to %r", session_id, mode, wanted)
+        fix = asyncio.ensure_future(self._conn.set_session_mode(session_id=session_id, mode_id=wanted))
+        self._mode_fixes.add(fix)
+        fix.add_done_callback(self._mode_fixes.discard)
 
     def set_permission_callback(self, ask_permission: PermissionCallback | None) -> None:
         self._ask_permission = ask_permission
@@ -228,7 +258,9 @@ class AcpStdioBackend:
         if sid is None:
             return
         # ACP: after session/cancel every pending permission request is
-        # answered "cancelled"; withdraw the owner's open questions first
+        # answered "cancelled"; withdraw the owner's open questions first,
+        # and refuse any answer that arrives from here on
+        self._cancel_requested.add(sid)
         for task in list(self._asking.get(sid, ())):
             task.cancel()
         if self._conn is not None:
@@ -256,6 +288,8 @@ class AcpStdioBackend:
                 allowed = False
             finally:
                 self._asking.get(session_id, set()).discard(ask)
+        if session_id in self._cancel_requested:
+            return cancelled  # the turn was cancelled while the owner was answering
         # by kind, never by position; never an "always" option
         kind = "allow_once" if allowed else "reject_once"
         option = next((o for o in options if o.kind == kind), None)
@@ -275,15 +309,23 @@ def _tool_name(tool_call) -> str:
     return getattr(tool_call, "title", None) or getattr(tool_call, "name", None) or "a tool"
 
 
+_FIRST_KEYS = ("command", "file_path", "path", "url", "pattern", "query")
+
+
 def _tool_detail(tool_call) -> str:
+    """The tool input, whole (the broker marks any cut it makes), with the
+    fields that say what will happen first."""
     raw = getattr(tool_call, "raw_input", None)
     if raw is None:
         return str(getattr(tool_call, "kind", "") or "")
     import json
+    if isinstance(raw, dict):
+        raw = {**{k: raw[k] for k in _FIRST_KEYS if k in raw},
+               **{k: v for k, v in raw.items() if k not in _FIRST_KEYS}}
     try:
-        return json.dumps(raw, ensure_ascii=False)[:300]
+        return json.dumps(raw, ensure_ascii=False)
     except (TypeError, ValueError):
-        return str(raw)[:300]
+        return str(raw)
 
 
 def _version() -> str:

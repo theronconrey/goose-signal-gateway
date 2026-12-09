@@ -13,6 +13,7 @@ import asyncio
 import logging
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
@@ -24,10 +25,18 @@ log = logging.getLogger(__name__)
 
 PERMISSION_TIMEOUT = 300.0  # seconds before an unanswered request counts as no
 MAX_PENDING = 100
+DETAIL_LIMIT = 1200  # characters of tool input shown; longer input is marked as cut
+CLOSED_MEMORY = 3600.0  # seconds a timed-out or withdrawn code is still recognised
+MAX_CLOSED = 200
 _ALPHABET = "abcdefghijkmnopqrstuvwxyz"  # no "l": reads like 1 and I
 _VERDICT = re.compile(r"\s*(y|yes|n|no)\s+([a-km-z]{5})\s*", re.IGNORECASE)
 
 SendToOwner = Callable[[str, str], Awaitable[None]]
+DescribeSender = Callable[[str], str]
+
+
+def _default_describe(conversation: str) -> str:
+    return "a contact"
 
 
 @dataclass
@@ -38,11 +47,16 @@ class _Pending:
 
 class PermissionBroker:
     def __init__(self, owner_aci: str | None, send: SendToOwner,
-                 timeout: float = PERMISSION_TIMEOUT):
+                 timeout: float = PERMISSION_TIMEOUT,
+                 describe_sender: DescribeSender = _default_describe):
         self._owner = owner_aci.lower() if owner_aci else None
         self._send = send
         self._timeout = timeout
+        self._describe = describe_sender
         self._pending: dict[str, _Pending] = {}
+        # codes that timed out or were withdrawn: a late answer gets told so
+        self._closed: dict[str, tuple[str, float]] = {}
+        self._notices: set[asyncio.Task] = set()
 
     @property
     def enabled(self) -> bool:
@@ -65,6 +79,7 @@ class PermissionBroker:
             p = self._pending.pop(oldest)
             if not p.answer.done():
                 p.answer.set_result(False)
+            self._close(oldest, "was dropped because too many requests were open")
         code = self._new_code()
         answer: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[code] = _Pending(req.conversation, answer)
@@ -74,22 +89,44 @@ class PermissionBroker:
             log.warning("Could not send a permission request to the owner: %s", e)
             self._pending.pop(code, None)
             return False
+        outcome = "timed out"
         try:
             return await asyncio.wait_for(asyncio.shield(answer), self._timeout)
         except asyncio.TimeoutError:
+            if answer.done():  # the verdict landed as the timeout fired
+                return answer.result()
             log.info("Permission request %s timed out: denied", code)
             return False
+        except asyncio.CancelledError:
+            outcome = "was withdrawn because the agent's turn ended"
+            raise
         finally:
-            self._pending.pop(code, None)
+            if self._pending.pop(code, None) is not None and not answer.done():
+                self._close(code, outcome)
 
-    @staticmethod
-    def _prompt_text(req: PermissionRequest, code: str) -> str:
+    def _close(self, code: str, how: str) -> None:
+        now = time.monotonic()
+        for k in [k for k, (_, t) in self._closed.items() if t <= now]:
+            del self._closed[k]
+        while len(self._closed) >= MAX_CLOSED:
+            del self._closed[next(iter(self._closed))]
+        self._closed[code] = (how, now + CLOSED_MEMORY)
+
+    def _prompt_text(self, req: PermissionRequest, code: str) -> str:
         tool = _one_line(req.tool, 100) or "a tool"
-        what = _one_line(req.description, 300)
+        who = self._describe(req.conversation)
+        detail = _one_line(req.description, 10 * DETAIL_LIMIT) if req.description else ""
+        cut = ""
+        if len(detail) > DETAIL_LIMIT:
+            hidden = len(detail) - DETAIL_LIMIT
+            detail = detail[:DETAIL_LIMIT] + f" [... {hidden} more characters not shown]"
+            cut = "\nOnly part of the input is shown. Allowing allows all of it."
         answer = f'Reply "yes {code}" to allow or "no {code}" to deny.'
-        text = f"The agent wants to use {tool}" + (f": {what}" if what else ".") + f"\n{answer}"
+        text = (f"Agent request (conversation with {who}): use {tool}."
+                + (f"\nInput: {detail}" if detail else "") + cut + f"\n{answer}")
         if detect_structural_markdown(text) is not None:
-            text = f"The agent wants to use {tool}. The details can't be shown here.\n{answer}"
+            text = (f"Agent request (conversation with {who}): use {tool}. The input can't be "
+                    f"shown here, so you may want to deny it.\n{answer}")
         return text
 
     def take_verdict(self, aci: str, text: str) -> bool:
@@ -100,8 +137,18 @@ class PermissionBroker:
         m = _VERDICT.fullmatch(text)
         if not m:
             return False
-        p = self._pending.pop(m.group(2).lower(), None)
+        code = m.group(2).lower()
+        p = self._pending.pop(code, None)
         if p is None or p.answer.done():
-            return False
+            closed = self._closed.pop(code, None)
+            if closed is None or closed[1] <= time.monotonic():
+                return False
+            # a late answer: say nothing was approved, and keep it from the agent
+            notice = asyncio.ensure_future(self._send(
+                self._owner, f"Request {code} {closed[0]}, so nothing was approved. "
+                             "The agent was told no."))
+            self._notices.add(notice)
+            notice.add_done_callback(self._notices.discard)
+            return True
         p.answer.set_result(m.group(1).lower().startswith("y"))
         return True

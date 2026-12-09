@@ -136,8 +136,31 @@ async def test_acp_permission_timeout_and_cancel_timeout_rejects(gw, agent_log):
     await until(lambda: agent_log("answer"))
     assert agent_log("answer")[0]["picked"] == "opt-reject"
     code = code_of(sends(gw, OWNER)[0])
-    await say(gw, OWNER, f"yes {code}", 2)  # too late: becomes an ordinary message
-    await until(lambda: len(agent_log("prompt")) == 2)
+    await say(gw, OWNER, f"yes {code}", 2)  # too late: the owner is told, the agent never sees it
+    await until(lambda: len(sends(gw, OWNER)) >= 3)
+    assert any(f"Request {code} timed out" in t and "nothing was approved" in t for t in sends(gw, OWNER))
+    await asyncio.sleep(0.2)
+    assert [e["text"] for e in agent_log("prompt")] == ["write"]
+
+
+async def test_acp_permission_timeout_and_cancel_verdict_at_timeout_counts():
+    # F5: a verdict that lands as the timeout fires is honoured, not dropped
+    broker = PermissionBroker(OWNER, AsyncMock(), timeout=0.05)
+    real_wait_for = asyncio.wait_for
+
+    async def wait_for_then_verdict(fut, timeout):
+        try:
+            return await real_wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            code = next(iter(broker._pending))
+            assert broker.take_verdict(OWNER, f"yes {code}")  # the owner's yes, just in time
+            raise
+    import hollerback.agent_permissions as ap
+    ap.asyncio.wait_for = wait_for_then_verdict
+    try:
+        assert await broker.ask(PermissionRequest("c", "Write", "x")) is True
+    finally:
+        ap.asyncio.wait_for = real_wait_for
 
 
 async def test_acp_permission_timeout_and_cancel_cancel_answers_cancelled(gw, agent_log):
@@ -148,7 +171,31 @@ async def test_acp_permission_timeout_and_cancel_cancel_answers_cancelled(gw, ag
     await until(lambda: agent_log("answer"))
     assert agent_log("answer")[0]["picked"] == "cancelled"
     assert agent_log("cancel")
-    assert not gw._broker.take_verdict(OWNER, f"yes {code}")  # the request was withdrawn
+    # the withdrawn code: consumed, and the owner is told nothing was approved
+    assert gw._broker.take_verdict(OWNER, f"yes {code}")
+    await until(lambda: any("withdrawn" in t for t in sends(gw, OWNER)))
+
+
+async def test_acp_permission_timeout_and_cancel_verdict_racing_cancel():
+    # F4: an allow that resolves just before cancel() still answers cancelled
+    from acp.schema import PermissionOption
+    b = AcpStdioBackend(["unused"])
+    b._conversation_of["s"] = "c"
+    b._sessions["c"] = "s"
+    gate = asyncio.Event()
+
+    async def owner_says_yes(req):
+        await gate.wait()
+        return True
+    b.set_permission_callback(owner_says_yes)
+    opts = [PermissionOption(option_id="a", name="Allow", kind="allow_once"),
+            PermissionOption(option_id="r", name="Reject", kind="reject_once")]
+    answering = asyncio.create_task(b._answer_permission("s", MagicMock(title="X", raw_input=None, kind="x"), opts))
+    await asyncio.sleep(0.01)
+    gate.set()            # the owner's yes resolves...
+    await b.cancel("c")   # ...and the turn is cancelled before the answer goes out
+    resp = await answering
+    assert resp.outcome.outcome == "cancelled"
 
 
 async def test_acp_permission_timeout_and_cancel_busy_cancel(tmp_path, agent_log):
@@ -184,26 +231,67 @@ async def test_acp_permission_prompting_mode(gw, agent_log):
     assert events.index("set_mode") < events.index("prompt")  # before the first prompt
 
 
-async def test_acp_permission_prompting_mode_agent_without_modes(tmp_path, agent_log, monkeypatch, caplog):
+async def test_acp_permission_prompting_mode_agent_without_modes_fails_closed(tmp_path, agent_log, monkeypatch):
+    # F3: no modes reported: the turn fails instead of running unasked
+    from hollerback.backends.acp_stdio import PermissionModeError
     monkeypatch.setenv("FAKE_ACP_MODES", "none")
     b = AcpStdioBackend([sys.executable, FAKE], cwd=tmp_path, inherit_env=["FAKE_ACP_LOG", "FAKE_ACP_MODES"])
     await b.start()
     try:
+        with pytest.raises(PermissionModeError, match="permission_mode: agent"):
+            await asyncio.wait_for(b.prompt("c", "mode"), 30)
+        assert agent_log("prompt") == []
+    finally:
+        await b.close()
+    b = AcpStdioBackend([sys.executable, FAKE], cwd=tmp_path, inherit_env=["FAKE_ACP_LOG", "FAKE_ACP_MODES"],
+                        permission_mode="agent")  # the explicit opt-out
+    await b.start()
+    try:
         assert await asyncio.wait_for(b.prompt("c", "mode"), 30) == "none"
-        assert agent_log("set_mode") == []
     finally:
         await b.close()
 
 
-async def test_acp_permission_prompting_mode_unknown_mode_warns(tmp_path, agent_log, caplog):
+async def test_acp_permission_prompting_mode_unknown_mode_fails_closed(tmp_path, agent_log):
+    from hollerback.backends.acp_stdio import PermissionModeError
     b = AcpStdioBackend([sys.executable, FAKE], cwd=tmp_path, inherit_env=["FAKE_ACP_LOG"],
                         permission_mode="manual")
     await b.start()
     try:
-        assert await asyncio.wait_for(b.prompt("c", "mode"), 30) == "auto"
-        assert any("may use tools without asking" in r.getMessage() for r in caplog.records)
+        with pytest.raises(PermissionModeError, match="not one of the agent's modes"):
+            await asyncio.wait_for(b.prompt("c", "mode"), 30)
+        assert agent_log("prompt") == []
     finally:
         await b.close()
+
+
+async def test_acp_permission_prompting_mode_reasserted(gw, agent_log):
+    # F3: the agent switching itself to auto mid-session is switched back
+    await say(gw, OWNER, "switch", 1)
+    await until(lambda: sends(gw, OWNER))
+    assert sends(gw, OWNER) == ["default"]
+    assert [e["mode"] for e in agent_log("set_mode")] == ["default", "default"]
+
+
+# ── what the owner is shown ──────────────────────────────────────────────────
+
+async def test_acp_permission_owner_only_prompt_shows_cut_and_sender(gw, agent_log):
+    # F1/F2: long input is marked as cut with the command first; the sender is named
+    await gw._handle(IncomingMessage(sender_aci=FRIEND, sender_number="+15550001111", text="long", timestamp=1))
+    await until(lambda: sends(gw, OWNER))
+    prompt = sends(gw, OWNER)[0]
+    assert "conversation with +15550001111" in prompt
+    assert prompt.index('"command": "rm -rf ~"') < prompt.index('"note"')
+    assert "more characters not shown" in prompt and "Allowing allows all of it" in prompt
+    await say(gw, OWNER, f"no {code_of(prompt)}", 2)
+    await until(lambda: agent_log("answer"))
+
+
+async def test_acp_permission_owner_only_prompt_names_owner_as_you(gw):
+    await say(gw, OWNER, "write", 1)
+    await until(lambda: sends(gw, OWNER))
+    assert "conversation with you" in sends(gw, OWNER)[0]
+    await say(gw, OWNER, f"no {code_of(sends(gw, OWNER)[0])}", 2)
 
 
 def test_acp_permission_config(tmp_path):

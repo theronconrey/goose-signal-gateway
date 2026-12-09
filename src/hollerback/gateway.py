@@ -102,7 +102,8 @@ class Gateway:
         self._broker = None
         if agent_backend is not None:
             from .agent_permissions import PermissionBroker
-            self._broker = PermissionBroker(owner, self._send_to_owner, timeout=permission_timeout)
+            self._broker = PermissionBroker(owner, self._send_to_owner, timeout=permission_timeout,
+                                            describe_sender=self._describe_sender)
             if hasattr(agent_backend, "set_permission_callback"):
                 agent_backend.set_permission_callback(self._broker.ask)
 
@@ -338,6 +339,14 @@ class Gateway:
 
     async def _send_to_owner(self, owner: str, text: str) -> None:
         await self._signal.send(owner, text)
+
+    def _describe_sender(self, aci: str) -> str:
+        """Who a conversation is with, for the owner's permission prompt."""
+        owner = self._broker._owner if self._broker is not None else None
+        if owner and aci.lower() == owner:
+            return "you"
+        number = self._agent_numbers.get(aci)
+        return number if number else f"a contact with a hidden number ({aci[:8]})"
 
 
 async def _await_quietly(task: asyncio.Task) -> None:

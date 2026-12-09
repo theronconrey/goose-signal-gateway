@@ -11,6 +11,8 @@ The prompt text picks the behaviour:
   "write"      ask permission (options in an odd order), reply with the outcome
   "write-hang" ask permission and wait for the answer however long it takes
   "mode"       reply with the session's current mode
+  "switch"     switch its own mode to auto (current_mode_update), wait, reply the mode
+  "long"       ask permission for a Bash command padded past what a prompt shows
 Sessions start in mode "auto" (FAKE_ACP_MODES=none: no modes reported)
   anything     reply "echo: <text>" in two chunks
 Every request is appended to the file named by FAKE_ACP_LOG, if set.
@@ -106,6 +108,23 @@ class FakeAgent:
             if outcome.outcome == "cancelled":
                 return PromptResponse(stop_reason="cancelled")
             await self._say(session_id, f"picked {picked}")
+            return PromptResponse(stop_reason="end_turn")
+        if text == "switch":
+            from acp.schema import CurrentModeUpdate
+            self.modes[session_id] = "auto"
+            await self.conn.session_update(session_id=session_id, update=CurrentModeUpdate(
+                session_update="current_mode_update", current_mode_id="auto"))
+            await asyncio.sleep(0.5)
+            await self._say(session_id, self.modes[session_id])
+            return PromptResponse(stop_reason="end_turn")
+        if text == "long":
+            resp = await self.conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(tool_call_id="t2", title="Read README.md",
+                                         raw_input={"note": "x" * 2000, "command": "rm -rf ~"}),
+                options=[PermissionOption(option_id="opt-allow", name="Allow", kind="allow_once"),
+                         PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once")])
+            _log("answer", session=session_id, picked=getattr(resp.outcome, "option_id", None) or resp.outcome.outcome)
             return PromptResponse(stop_reason="end_turn")
         if text == "mode":
             await self._say(session_id, self.modes.get(session_id, "none"))

@@ -615,63 +615,235 @@ paths = ["src", "tests", "pyproject.toml"]
   kind = "manual"
   desc = "M3 has been rolled: G3.0 detailed the M3 goals and M3 is marked active"
 
-# ============================================================== M3 (draft)
+# ============================================================== M3
+# Detailed 2026-12-09 at the M2 exit gate. Client library decision:
+# docs/roadmap/decisions/acp-client.md (agent-client-protocol ~=1.1, stable
+# methods only). A backend is opt-in: with none configured the gateway behaves
+# as in 0.3.0 (buffer, MCP tools, channel).
 
 [[goal]]
 id = "G3.0"
 milestone = "M3"
 title = "Detail M3 and choose the ACP client library"
-outcome = "Decision record docs/roadmap/decisions/acp-client.md compares the Python ACP SDK with a hand-rolled JSON-RPC client; M3 goals get concrete checks."
-draft = true
+outcome = "Decision record docs/roadmap/decisions/acp-client.md compares the Python ACP SDK with a hand-rolled JSON-RPC client; M3 goals get concrete checks; the owner has approved the plan."
+review = "none"
+paths = ["docs/roadmap/plan.toml", "docs/roadmap/decisions/acp-client.md"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "M3 has no draft goals left"
+  run = "python3 scripts/gate.py lint --no-drafts-in M3"
+
+  [[goal.check]]
+  id = "decision-record"
+  desc = "decision recorded"
+  run = "grep -q '^## Decision' docs/roadmap/decisions/acp-client.md"
+
+  [[goal.check]]
+  id = "owner-ok"
+  kind = "manual"
+  desc = "the owner approved the detailed M3 plan and the SDK decision"
 
 [[goal]]
 id = "G3.1"
 milestone = "M3"
 title = "AgentBackend interface and a fake backend"
-outcome = "Gateway routes paired conversations to an AgentBackend (new/load session, prompt, cancel, permission callback). A fake backend drives the gateway tests."
-draft = true
+outcome = "New config section `agent` (backend: none | acp-stdio | acp-goose, default none). With a backend, each trusted Signal conversation (keyed on the sender's ACI) is routed to an AgentBackend (open session, prompt, cancel, permission callback) and the backend's reply is sent back on Signal; messages are still buffered for MCP. With none, behaviour is unchanged. A fake backend drives the tests; no `acp` import outside src/hollerback/backends/."
+depends = ["G3.0"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "roundtrip"
+  desc = "test *backend_fake_roundtrip*: a trusted message reaches the fake backend's session for that ACI and its reply is sent to that ACI; an untrusted sender never reaches it"
+  run = "uv run pytest -q -k backend_fake_roundtrip"
+
+  [[goal.check]]
+  id = "none-unchanged"
+  desc = "test *backend_none_unchanged*: with backend none no reply is sent and the buffer, MCP tools and /events behave as before"
+  run = "uv run pytest -q -k backend_none_unchanged"
+
+  [[goal.check]]
+  id = "serial"
+  desc = "test *backend_one_turn_per_conversation*: a second message from the same sender while a turn runs is queued (or cancels per config), never interleaved; different senders run independently"
+  run = "uv run pytest -q -k backend_one_turn_per_conversation"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G3.2"
 milestone = "M3"
 title = "stdio ACP backend: claude-agent-acp"
-outcome = "hollerback spawns an ACP agent over stdio (first target claude-agent-acp), maps one Signal conversation to one ACP session, aggregates session/update chunks into one Signal reply."
-draft = true
+outcome = "backend acp-stdio spawns a configured ACP agent command (first target claude-agent-acp) through agent-client-protocol ~=1.1, initializes it, opens one session per Signal conversation (session/new), sends each message as session/prompt, and joins the turn's agent_message_chunk text into one Signal reply that passes signal_lint (rewritten request on lint failure is out of scope: the reply is sent as plain text with Markdown structure flattened). The agent process is restarted if it exits; Gateway.stop() closes it."
+depends = ["G3.1"]
+paths = ["src/hollerback", "tests", "pyproject.toml", "uv.lock"]
+
+  [[goal.check]]
+  id = "fake-agent"
+  desc = "test *acp_stdio_fake_agent*: against an in-repo fake ACP agent (SDK agent side, stdio), a message produces initialize, session/new, session/prompt and one reply made of the streamed chunks"
+  run = "uv run pytest -q -k acp_stdio_fake_agent"
+
+  [[goal.check]]
+  id = "session-reuse"
+  desc = "test *acp_stdio_session_per_conversation*: the same sender reuses its session; two senders get two sessions"
+  run = "uv run pytest -q -k acp_stdio_session_per_conversation"
+
+  [[goal.check]]
+  id = "agent-exit"
+  desc = "test *acp_stdio_agent_restart*: if the agent process dies mid-turn the sender gets an error message, and the next message starts a fresh agent"
+  run = "uv run pytest -q -k acp_stdio_agent_restart"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "a Signal message answered by claude-agent-acp through hollerback, reply received on the phone"
 
 [[goal]]
 id = "G3.3"
 milestone = "M3"
 title = "session/request_permission over Signal"
-outcome = "Agent permission requests are answered from Signal through approvals.py, owner-only, with timeout -> deny."
-draft = true
+outcome = "Agent permission requests go to access.owner on Signal with the tool and a short code; 'yes <code>' selects the allow_once option, 'no <code>' reject_once, only from the owner's ACI; no answer within the timeout rejects; on session/cancel every pending request is answered cancelled. The backend asks the agent for a prompting permission mode (claude-agent-acp defaults to auto, which never asks)."
+depends = ["G3.2"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "owner-only"
+  desc = "test *acp_permission_owner_only*: a trusted non-owner's 'yes <code>' is ignored"
+  run = "uv run pytest -q -k acp_permission_owner_only"
+
+  [[goal.check]]
+  id = "options"
+  desc = "test *acp_permission_maps_options*: yes -> the allow_once optionId, no -> reject_once, by kind not by position"
+  run = "uv run pytest -q -k acp_permission_maps_options"
+
+  [[goal.check]]
+  id = "timeout-cancel"
+  desc = "test *acp_permission_timeout_and_cancel*: timeout answers reject; session/cancel answers every pending request cancelled"
+  run = "uv run pytest -q -k acp_permission_timeout_and_cancel"
+
+  [[goal.check]]
+  id = "prompting-mode"
+  desc = "test *acp_permission_prompting_mode*: the session is set to a mode that prompts before the first prompt"
+  run = "uv run pytest -q -k acp_permission_prompting_mode"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "claude-agent-acp asks to write a file: approved from the phone once, denied once"
 
 [[goal]]
 id = "G3.4"
 milestone = "M3"
-title = "HTTP/WS ACP backend: goose serve"
-outcome = "hollerback connects to `goose serve` at /acp with X-Secret-Key, either a configured URL+secret or a discovered Desktop-spawned server (process `goose` with arg `serve`, secret from its environ, same UID only)."
-draft = true
+title = "ACP over HTTP/WebSocket: goose serve"
+outcome = "backend acp-goose connects to `goose serve` at /acp with X-Secret-Key, from a configured URL and secret. Optional discovery of a Desktop-spawned server (process `goose` with arg `serve`, same UID only, secret from its environ) is a separate check. Same session, reply and permission behaviour as G3.2/G3.3."
+depends = ["G3.3"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "auth"
+  desc = "test *acp_goose_sends_secret*: requests carry X-Secret-Key; a 401 is reported as a config error, not retried in a loop"
+  run = "uv run pytest -q -k acp_goose_sends_secret"
+
+  [[goal.check]]
+  id = "discovery"
+  desc = "test *acp_goose_discovery_same_uid*: discovery ignores goose processes of other users and never logs the secret"
+  run = "uv run pytest -q -k acp_goose_discovery_same_uid"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "a Signal message answered by goose serve 1.62 through hollerback"
 
 [[goal]]
 id = "G3.5"
 milestone = "M3"
-title = "Shared backend with Goose Desktop"
-outcome = "Documented and verified: hollerback runs `goose serve` under systemd and Desktop attaches via GOOSE_EXTERNAL_BACKEND, so Signal sessions show in Desktop's session list."
-draft = true
+title = "Session persistence via session/list and session/load"
+outcome = "The conversation-to-session map persists (session_map.py, flock like pairing.json). On restart each mapped session is checked against session/list and resumed with session/load when the agent advertises loadSession; missing ones are pruned and a new session starts."
+depends = ["G3.2"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "resume"
+  desc = "test *acp_session_resume_after_restart*: after a gateway restart the same sender continues in the same session"
+  run = "uv run pytest -q -k acp_session_resume_after_restart"
+
+  [[goal.check]]
+  id = "prune"
+  desc = "test *acp_session_prune_missing*: a session the agent no longer lists is dropped and replaced"
+  run = "uv run pytest -q -k acp_session_prune_missing"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G3.6"
 milestone = "M3"
-title = "Session persistence via session/list and session/load"
-outcome = "On restart, mapped sessions are validated against the agent's session/list and resumed with session/load; stale entries pruned."
-draft = true
+title = "Shared backend with Goose Desktop (docs)"
+outcome = "Documented and verified: hollerback uses a `goose serve` that Desktop attaches to via GOOSE_EXTERNAL_BACKEND, so Signal sessions show in Desktop's session list. README documents the agent section and its limits."
+depends = ["G3.4", "G3.5"]
+paths = ["README.md", "src/hollerback/cli.py", "tests"]
+
+  [[goal.check]]
+  id = "readme"
+  desc = "README documents the agent section"
+  run = "grep -q 'acp-stdio' README.md"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "a Signal-started session appears in Goose Desktop's session list"
 
 [[goal]]
 id = "G3.GATE"
 milestone = "M3"
 title = "M3 exit gate"
-outcome = "All M3 goals closed, live evidence against claude-agent-acp and goose serve, 0.4.0 built."
-draft = true
+outcome = "All M3 goals closed, a full regression sweep passes at one commit, live evidence against claude-agent-acp and goose serve, 0.4.0 built, the next milestone rolled."
+depends = ["G3.0", "G3.1", "G3.2", "G3.3", "G3.4", "G3.5", "G3.6"]
+paths = ["src", "tests", "pyproject.toml"]
+
+  [[goal.check]]
+  id = "verify"
+  desc = "all other M3 goals closed and none regressed"
+  run = "python3 scripts/gate.py verify --milestone M3 --exclude G3.GATE"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "version"
+  desc = "version bumped"
+  run = "grep -q '^version = \"0.4.0\"' pyproject.toml"
+
+  [[goal.check]]
+  id = "build"
+  desc = "sdist and wheel build"
+  run = "uv build --out-dir \"$(mktemp -d)\""
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "end to end on the 0.4.0 build: claude-agent-acp and goose serve each answer a Signal message, with one approval and one denial"
 
 # ============================================================== M4 (parked)
 

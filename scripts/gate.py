@@ -28,6 +28,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -49,6 +50,25 @@ CHECK_KINDS = ("cmd", "manual")
 
 class GateError(Exception):
     pass
+
+
+# Receipts are committed and may be public. Evidence must not carry personal
+# identifiers: phone numbers (7+ digits, optional +, separators allowed) or
+# Signal ACIs/UUIDs (also partial 8-hex prefixes followed by "-").
+_PII_PATTERNS = (
+    re.compile(r"\+\d[\d\s().-]{5,}\d"),                      # +E.164, any separators
+    re.compile(r"\(\d{3}\)\s*\d{3}[-.\s]\d{4}"),                 # (212) 555-0123
+    re.compile(r"\b\d{3}[-.]\d{3}[-.]\d{4}\b"),                    # 212-555-0123
+    re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"),
+    re.compile(r"\b[0-9a-fA-F]{8}-\.\.\."),
+)
+
+
+def find_pii(text: str) -> list[str]:
+    hits = []
+    for pat in _PII_PATTERNS:
+        hits += [m.group(0) for m in pat.finditer(text or "")]
+    return hits
 
 
 # --------------------------------------------------------------------------- git
@@ -494,6 +514,9 @@ def cmd_attest(root: Path, plan: dict, args) -> int:
         raise GateError(f"{args.goal} has no manual check {args.check!r}")
     if len(args.evidence.strip()) < 20:
         raise GateError("evidence must say what was observed (at least 20 characters)")
+    pii = find_pii(args.evidence)
+    if pii:
+        raise GateError(f"redact personal identifiers from evidence (phone numbers, ACIs): {pii}")
     dirty = require_clean(root, args.allow_dirty)
     rec = {
         "type": "attest",
@@ -502,6 +525,8 @@ def cmd_attest(root: Path, plan: dict, args) -> int:
         "sha": head_sha(root),
         "ts": now(),
         "actor": actor(args.by, root),
+        # who ran the command; differs from actor when recording on someone's behalf
+        "recorded_by": actor(None, root),
         "dirty": dirty,
         "evidence": args.evidence,
     }
@@ -555,6 +580,13 @@ def cmd_review(root: Path, plan: dict, args) -> int:
         errors.append(f"verdict must be one of {VERDICTS}")
     if args.verdict == "approve" and any(f.get("resolution") == "open" for f in findings):
         errors.append("cannot approve with open findings")
+    if any(f.get("resolution") == "waived" for f in findings if isinstance(f, dict)) and not args.owner_waiver:
+        errors.append("waivers are the owner's decision; pass --owner-waiver only after the owner approved them")
+    for f in findings:
+        if isinstance(f, dict):
+            pii = find_pii(" ".join(str(f.get(k, "")) for k in ("summary", "note")))
+            if pii:
+                errors.append(f"{f.get('id', '?')}: redact personal identifiers {pii}")
     reviewer = actor(args.by, root)
     authors = {r.get("actor") for r in read_receipts(root, args.goal) if r.get("type") == "check"}
     if reviewer in authors:
@@ -754,6 +786,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verdict", required=True, choices=VERDICTS)
     s.add_argument("--findings", help="JSON file with a list of findings")
     s.add_argument("--method", default="", help="how the review was done, e.g. '/code-review high'")
+    s.add_argument("--owner-waiver", action="store_true",
+                   help="the owner approved the waived findings in this file")
     s.add_argument("--by")
 
     s = sub.add_parser("close")

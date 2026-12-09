@@ -360,5 +360,46 @@ class ReviewFindingsRegressionTests(GateTestCase):
             self.assertNotIn("Traceback", out)
 
 
+class PrivacyAndAttributionTests(GateTestCase):
+    """G1.GATE review F1/F8: receipts are public; who recorded what must be clear."""
+
+    def test_attest_rejects_phone_numbers_and_acis(self):
+        for bad in ("gateway +12125550123 got it fine", "sender 11111111-2222-4333-8444-555555555555 ok",
+                    "sender 1111aaaa-... was trusted", "number (212) 555-0123 replied ok"):
+            code, out = self.gate("attest", "G1", "eyeball", "--evidence", bad)
+            self.assertEqual(code, 2, bad)
+            self.assertIn("redact", out)
+
+    def test_attest_allows_dates_times_and_shas(self):
+        ok = "2026-12-08 21:30:45 at 991d4eb9cc, ts 1796782173510, owner confirmed receipt"
+        self.assertEqual(self.gate("attest", "G1", "eyeball", "--evidence", ok)[0], 0)
+
+    def test_attest_records_who_ran_it(self):
+        os.environ["GATE_ACTOR"] = "claude:implementer"
+        try:
+            self.gate("attest", "G1", "eyeball", "--by", "owner", "--evidence", "owner saw the reply arrive at 21:30")
+        finally:
+            os.environ.pop("GATE_ACTOR")
+        rec = gate.latest(gate.read_receipts(self.root, "G1"), "attest")
+        self.assertEqual((rec["actor"], rec["recorded_by"]), ("owner", "claude:implementer"))
+
+    def test_waiver_needs_owner_flag(self):
+        self.gate("check", "G1", "--by", "author")
+        f = self.findings_file([{"id": "F1", "severity": "low", "summary": "x", "resolution": "waived", "note": "fine"}])
+        code, out = self.gate("review", "G1", "--base", self.base, "--verdict", "approve", "--findings", f, "--by", "r")
+        self.assertEqual(code, 2)
+        self.assertIn("owner", out)
+        code, _ = self.gate("review", "G1", "--base", self.base, "--verdict", "approve", "--findings", f,
+                            "--by", "r", "--owner-waiver")
+        self.assertEqual(code, 0)
+
+    def test_review_rejects_identifiers_in_findings(self):
+        self.gate("check", "G1", "--by", "author")
+        f = self.findings_file([{"id": "F1", "severity": "low", "summary": "leaks +15551234567", "resolution": "fixed"}])
+        code, out = self.gate("review", "G1", "--base", self.base, "--verdict", "approve", "--findings", f, "--by", "r")
+        self.assertEqual(code, 2)
+        self.assertIn("redact", out)
+
+
 if __name__ == "__main__":
     unittest.main()

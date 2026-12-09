@@ -679,7 +679,7 @@ title = "Group messages: the SSE parser ignores groupInfo, so group messages are
 title = "systemd/hollerback.service hardcodes ExecStart=/home/theron/Projects/Personal/hollerback/.venv/bin/hollerback; generate it from the install path instead (found in G1.1 review)"
 
 [[backlog]]
-title = "Dead config: logging.file is never wired to a handler; stream.* and sessions.storage are unused since G1.1 but setup still writes them (found in G1.1 review)"
+title = "logging.file is never wired to a handler, so nothing writes gateway.log (found in G1.1 review; stream.* and sessions.storage removed at the M1 gate)"
 
 [[backlog]]
 title = "parse_envelope excludes the gateway's own account by number only; also exclude its own ACI (fetch via signal-cli at start) (found in G1.5 review)"

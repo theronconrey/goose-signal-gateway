@@ -331,3 +331,17 @@ async def test_acp_session_store_is_per_gateway_account(env):
         assert await turn(b, "aci-1", "session") != first
     finally:
         await b.close()
+
+
+async def test_acp_session_resume_after_restart_cancel_while_agent_starts(env):
+    # F6: the first message after a restart starts the agent; a cancel that
+    # lands during that start must still stop the turn
+    b = env.backend()           # not started: the prompt spawns the agent
+    try:
+        t = asyncio.create_task(b.prompt("aci-1", "should not run"))
+        await asyncio.sleep(0)  # the turn is waiting on the agent start
+        await b.cancel("aci-1")
+        assert await asyncio.wait_for(t, 30) is None
+        assert "should not run" not in [e["text"] for e in env.events("prompt")]
+    finally:
+        await b.close()

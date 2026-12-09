@@ -219,8 +219,10 @@ class AcpStdioBackend:
         return sid
 
     async def prompt(self, conversation: str, text: str) -> str | None:
-        conn, exited = await self._ensure_running()
+        # cleared before anything awaits: a cancel from here on (while the agent
+        # starts or the session opens) belongs to this turn
         self._cancel_before_start.discard(conversation)
+        conn, exited = await self._ensure_running()
         sid = await self._session(conn, exited, conversation)
         if conversation in self._cancel_before_start:
             # cancelled while the session was being opened: don't start the turn

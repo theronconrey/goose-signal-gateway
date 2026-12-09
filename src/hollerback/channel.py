@@ -27,6 +27,7 @@ from typing import Callable
 
 import httpx
 
+from .config import is_e164
 from .trust import TrustPolicy
 
 log = logging.getLogger(__name__)
@@ -49,13 +50,23 @@ def negotiate(requested: str | None) -> str:
     return CHANNEL_PROTOCOL
 
 
+_TAG = re.compile(r"<(\s*/?\s*channel)", re.IGNORECASE)
+
+
+def neutralize(text: str) -> str:
+    """Message text is shown to Claude inside a <channel> tag. A sender must not
+    be able to close it and open a forged one (e.g. posing as another chat_id),
+    so `<channel` / `</channel` lose their `<` (replaced by a lookalike)."""
+    return _TAG.sub(lambda m: "\u2039" + m.group(1), text)
+
+
 def channel_notification(m: dict) -> dict:
     meta = {"chat_id": m["aci"], "sender_aci": m["aci"]}
     if m.get("phone_number"):
         meta["sender_number"] = m["phone_number"]
     assert all(_META_KEY.fullmatch(k) for k in meta)
     return {"jsonrpc": "2.0", "method": "notifications/claude/channel",
-            "params": {"content": m["text"], "meta": meta}}
+            "params": {"content": neutralize(m["text"]), "meta": meta}}
 
 
 class Channel:
@@ -69,6 +80,7 @@ class Channel:
         self.last_event_id: str | None = None
         self.initialized = False
         self._stopped = False
+        self._stop_event = asyncio.Event()
         self._conn: asyncio.Task | None = None
 
     # ── MCP (stdio) side ────────────────────────────────────────────────────
@@ -76,6 +88,8 @@ class Channel:
     def handle(self, msg: dict) -> list[dict]:
         """Responses to one incoming JSON-RPC message (empty for notifications)."""
         method, mid = msg.get("method"), msg.get("id")
+        if not isinstance(method, str):
+            return []  # a response from the client, or junk: nothing to answer
         if method == "initialize":
             requested = (msg.get("params") or {}).get("protocolVersion")
             return [{"jsonrpc": "2.0", "id": mid, "result": {
@@ -113,8 +127,10 @@ class Channel:
         except ValueError:
             log.warning("ignoring malformed message event")
             return None
-        if not isinstance(m, dict) or not isinstance(m.get("aci"), str) or not isinstance(m.get("text"), str):
-            log.warning("ignoring message event without aci/text")
+        if (not isinstance(m, dict) or not isinstance(m.get("aci"), str) or not m["aci"]
+                or not isinstance(m.get("text"), str)
+                or not (m.get("phone_number") is None or is_e164(m.get("phone_number")))):
+            log.warning("ignoring malformed message event")
             return None
         # the gateway already filtered; check again here, the last hop before Claude
         if not self._trust.is_trusted(m["aci"], m.get("phone_number")):
@@ -123,23 +139,40 @@ class Channel:
         return channel_notification(m)
 
     async def run_events(self) -> None:
-        """Follow /events until stop(), reconnecting with Last-Event-ID."""
+        """Follow /events until stop() or cancellation, reconnecting with Last-Event-ID."""
         delay = self._retry_delay
         while not self._stopped:
             self._conn = asyncio.create_task(self._follow_once())
             try:
                 await self._conn
                 delay = self._retry_delay  # clean end of stream: reconnect promptly
+                wait = min(self._retry_delay, 1.0)
             except asyncio.CancelledError:
                 if self._stopped:
                     break
-            except Exception as e:  # connection refused, HTTP error, ...
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    self._conn.cancel()
+                    raise  # cancelled from outside (e.g. Ctrl-C): stop for real
+                continue  # drop_connection(): reconnect at once
+            except httpx.HTTPStatusError as e:
+                code = e.response.status_code
+                hint = {401: "check the agent key (mcp.agents)",
+                        421: "the gateway rejected the Host header; use a loopback mcp.host",
+                        404: "is this hollerback 0.2+ with /events?"}.get(code, "")
+                log.error("gateway /events returned HTTP %d%s; retrying in %.0fs",
+                          code, f" ({hint})" if hint else "", max(delay, 30.0))
+                delay = wait = max(delay, 30.0)  # permanent-looking: retry slowly
+            except Exception as e:  # connection refused, dropped connection, ...
                 log.warning("gateway /events unavailable (%s); retrying in %.1fs", type(e).__name__, delay)
-                await asyncio.sleep(delay)
+                wait = delay
                 delay = min(delay * 2, 30.0)
-                continue
-            if not self._stopped:
-                await asyncio.sleep(min(self._retry_delay, 1.0))
+            if self._stopped:
+                break
+            try:  # sleep, but wake at once on stop()
+                await asyncio.wait_for(self._stop_event.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
 
     async def _follow_once(self) -> None:
         headers = {"Authorization": f"Bearer {self._key}", "Accept": "text/event-stream"}
@@ -176,6 +209,7 @@ class Channel:
 
     def stop(self) -> None:
         self._stopped = True
+        self._stop_event.set()
         if self._conn is not None:
             self._conn.cancel()
 

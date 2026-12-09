@@ -20,6 +20,8 @@ Every request is appended to the file named by FAKE_ACP_LOG, if set.
 With FAKE_ACP_STATE set, sessions persist in that JSON file across processes
 and the agent supports session/load, session/resume and session/list
 (FAKE_ACP_CAPS, comma-separated, narrows that: load, resume, list).
+FAKE_ACP_RESUME=nomodes resumes without reporting modes; =error fails resume
+with an internal error (a transient failure, not "not found").
 """
 import asyncio
 import itertools
@@ -127,8 +129,12 @@ class FakeAgent:
         from acp import RequestError
         from acp.schema import ResumeSessionResponse
         _log("resume_session", session=session_id)
+        if os.environ.get("FAKE_ACP_RESUME") == "error":
+            raise RequestError.internal_error({"detail": "temporarily unavailable"})
         if session_id not in _load_state():
             raise RequestError.resource_not_found(session_id)
+        if os.environ.get("FAKE_ACP_RESUME") == "nomodes":
+            return ResumeSessionResponse()
         return ResumeSessionResponse(modes=self._modes(session_id))
 
     async def list_sessions(self, cwd=None, cursor=None, **kw):

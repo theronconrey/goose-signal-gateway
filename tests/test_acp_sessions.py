@@ -13,7 +13,7 @@ from hollerback.session_map import SessionStore
 from hollerback.signal_client import IncomingMessage
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_acp_agent.py")
-ENV = ["FAKE_ACP_LOG", "FAKE_ACP_STATE", "FAKE_ACP_CAPS"]
+ENV = ["FAKE_ACP_LOG", "FAKE_ACP_STATE", "FAKE_ACP_CAPS", "FAKE_ACP_RESUME"]
 
 
 @pytest.fixture
@@ -199,5 +199,135 @@ async def test_acp_session_store_is_per_agent(env, tmp_path):
     try:
         assert await turn(b, "aci-1", "session") != old
         assert env.events("resume_session") == []
+    finally:
+        await b.close()
+
+
+# ── G3.5 review follow-ups ───────────────────────────────────────────────────
+
+async def _first_session(env, conv="aci-1"):
+    b = env.backend()
+    await b.start()
+    sid = await turn(b, conv, "session")
+    await b.close()
+    return sid
+
+
+async def test_acp_session_resume_after_restart_mode_failure_starts_new(env, monkeypatch):
+    # F1: a resumed session that can't be put in the prompting mode is replaced,
+    # not retried forever; no prompt runs in it
+    old = await _first_session(env)
+    monkeypatch.setenv("FAKE_ACP_RESUME", "nomodes")
+    b = env.backend()
+    await b.start()
+    try:
+        new = await turn(b, "aci-1", "session")
+        assert new != old
+        assert old not in {e.get("session") for e in env.events("prompt")[1:]}
+        assert env.store.get(b._agent_key, "aci-1") == new
+    finally:
+        await b.close()
+
+
+async def test_acp_session_resume_after_restart_transient_error_keeps_session(env, monkeypatch):
+    # F2: a transient reopen error fails the turn but keeps the history;
+    # only after repeated failures is a new session started
+    from hollerback.backends.acp_stdio import REOPEN_ATTEMPTS
+    old = await _first_session(env)
+    monkeypatch.setenv("FAKE_ACP_RESUME", "error")
+    b = env.backend()
+    await b.start()
+    try:
+        for _ in range(REOPEN_ATTEMPTS - 1):
+            with pytest.raises(RuntimeError, match="could not reopen"):
+                await turn(b, "aci-1", "session")
+            assert env.store.get(b._agent_key, "aci-1") == old
+        assert await turn(b, "aci-1", "session") != old  # gave up: a new session
+    finally:
+        await b.close()
+
+
+async def test_acp_session_resume_after_restart_transient_error_then_recovers(env, monkeypatch):
+    old = await _first_session(env)
+    monkeypatch.setenv("FAKE_ACP_RESUME", "error")
+    b = env.backend()
+    await b.start()
+    try:
+        with pytest.raises(RuntimeError):
+            await turn(b, "aci-1", "session")
+    finally:
+        await b.close()
+    monkeypatch.delenv("FAKE_ACP_RESUME")
+    b = env.backend()
+    await b.start()
+    try:
+        assert await turn(b, "aci-1", "session") == old
+    finally:
+        await b.close()
+
+
+async def test_acp_session_resume_after_restart_lists_once_per_agent(env):
+    # F3: session/list runs once per agent process, not once per conversation
+    for conv in ("aci-1", "aci-2", "aci-3"):
+        await _first_session(env, conv)
+    before = len(env.events("list_sessions"))
+    b = env.backend()
+    await b.start()
+    try:
+        for conv in ("aci-1", "aci-2", "aci-3"):
+            await turn(b, conv, "hello")
+        assert len(env.events("list_sessions")) - before == 1
+    finally:
+        await b.close()
+
+
+async def test_acp_session_resume_after_restart_cancel_while_opening(env):
+    # F3: a cancel that lands while the session is still being reopened stops
+    # the turn before it reaches the agent
+    await _first_session(env)
+    b = env.backend()
+    await b.start()
+    try:
+        gate = asyncio.Event()
+        real = b._reopen
+
+        async def slow_reopen(conn, conv):
+            await gate.wait()
+            return await real(conn, conv)
+        b._reopen = slow_reopen
+        t = asyncio.create_task(b.prompt("aci-1", "should not run"))
+        await asyncio.sleep(0.05)
+        await b.cancel("aci-1")
+        gate.set()
+        assert await asyncio.wait_for(t, 30) is None
+        assert "should not run" not in [e["text"] for e in env.events("prompt")]
+    finally:
+        await b.close()
+
+
+def test_acp_session_store_refresh_keeps_recent(tmp_path, monkeypatch):
+    # F4: a conversation that keeps being resumed is not evicted first
+    import hollerback.session_map as sm
+    monkeypatch.setattr(sm, "MAX_CONVERSATIONS", 3)
+    store = SessionStore(tmp_path / "s.json")
+    for c in ("old-but-active", "b", "c"):
+        store.set("a", c, f"s-{c}")
+    store.set("a", "old-but-active", "s-old-but-active")  # what a resume does
+    store.set("a", "d", "s-d")
+    assert store.get("a", "old-but-active") is not None and store.get("a", "b") is None
+
+
+async def test_acp_session_store_is_per_gateway_account(env):
+    # F5: two gateways (Signal accounts) with the same agent never share a session
+    b = AcpStdioBackend([sys.executable, FAKE], cwd=env.cwd, inherit_env=ENV,
+                        session_store=env.store, namespace="+10000000001")
+    await b.start()
+    first = await turn(b, "aci-1", "session")
+    await b.close()
+    b = AcpStdioBackend([sys.executable, FAKE], cwd=env.cwd, inherit_env=ENV,
+                        session_store=env.store, namespace="+10000000002")
+    await b.start()
+    try:
+        assert await turn(b, "aci-1", "session") != first
     finally:
         await b.close()

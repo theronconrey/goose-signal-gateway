@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
-from acp import PROTOCOL_VERSION, spawn_agent_process
+from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process
 from acp.schema import (
     AllowedOutcome,
     ClientCapabilities,
@@ -40,6 +40,10 @@ log = logging.getLogger(__name__)
 # "agent" keeps whatever mode the agent chose, unchecked.
 DEFAULT_PERMISSION_MODE = "default"
 KEEP_AGENT_MODE = "agent"
+REOPEN_TIMEOUT = 60.0  # seconds for session/list pages and session/resume or load
+REOPEN_ATTEMPTS = 3  # transient reopen failures in a row before a new session is used
+MAX_LIST_PAGES = 50
+_NOT_FOUND = -32002  # ACP resource_not_found
 EXIT_POLL = 0.25  # seconds between checks that the agent process is alive
 STDERR_CHUNK = 65536
 
@@ -80,7 +84,8 @@ class AcpStdioBackend:
                  inherit_env: list[str] | None = None,
                  ask_permission: PermissionCallback | None = None,
                  permission_mode: str | None = DEFAULT_PERMISSION_MODE,
-                 session_store: SessionStore | None = None):
+                 session_store: SessionStore | None = None,
+                 namespace: str = ""):
         if not command:
             raise ValueError("agent.command is required for agent.backend acp-stdio")
         self._command = [str(Path(command[0]).expanduser()), *command[1:]]
@@ -90,8 +95,13 @@ class AcpStdioBackend:
         self._permission_mode = permission_mode
         # sessions outlive this process: keyed by agent command and directory
         self._store = session_store
-        self._agent_key = json.dumps([self._command, self._cwd])
+        # the namespace (the gateway's Signal account) keeps two gateways on one
+        # host from sharing a sender's session
+        self._agent_key = json.dumps([namespace, self._command, self._cwd])
         self._can_load = self._can_resume = self._can_list = False
+        self._listed_cache: set[str] | None = None
+        self._reopen_failures: dict[str, int] = {}
+        self._cancel_before_start: set[str] = set()  # cancelled while its session was opening
         self._asking: dict[str, set[asyncio.Task]] = {}  # session id -> open permission asks
         self._cancel_requested: set[str] = set()  # sessions whose running turn was cancelled
         self._mode_fixes: set[asyncio.Task] = set()
@@ -137,6 +147,7 @@ class AcpStdioBackend:
         self._can_load = bool(getattr(caps, "load_session", False))
         self._can_resume = getattr(sc, "resume", None) is not None
         self._can_list = getattr(sc, "list", None) is not None
+        self._listed_cache = None
         log.info("ACP agent started: %s (protocol %s)", self._command[0], init.protocol_version)
 
     async def _wait_exit(self, proc, exited: asyncio.Event) -> None:
@@ -209,7 +220,12 @@ class AcpStdioBackend:
 
     async def prompt(self, conversation: str, text: str) -> str | None:
         conn, exited = await self._ensure_running()
+        self._cancel_before_start.discard(conversation)
         sid = await self._session(conn, exited, conversation)
+        if conversation in self._cancel_before_start:
+            # cancelled while the session was being opened: don't start the turn
+            self._cancel_before_start.discard(conversation)
+            return None
         chunks: list[str] = []
         self._collecting[sid] = chunks
         self._cancel_requested.discard(sid)  # a new turn
@@ -254,19 +270,25 @@ class AcpStdioBackend:
                 log.warning("Could not drop the agent session for %s: %s", conversation, e)
 
     async def _listed(self, conn) -> set[str]:
-        ids: set[str] = set()
-        cursor = None
-        for _ in range(50):  # pages; a runaway cursor stops here
-            page = await conn.list_sessions(cwd=self._cwd, cursor=cursor)
-            ids.update(s.session_id for s in page.sessions)
-            cursor = page.next_cursor
-            if not cursor:
-                break
-        return ids
+        """The agent's session ids, fetched once per agent process."""
+        if self._listed_cache is None:
+            ids: set[str] = set()
+            cursor = None
+            for _ in range(MAX_LIST_PAGES):  # a runaway cursor stops here
+                page = await asyncio.wait_for(conn.list_sessions(cwd=self._cwd, cursor=cursor), REOPEN_TIMEOUT)
+                ids.update(s.session_id for s in page.sessions)
+                cursor = page.next_cursor
+                if not cursor:
+                    break
+            self._listed_cache = ids
+        return self._listed_cache
 
     async def _reopen(self, conn, conversation: str) -> str | None:
         """The conversation's stored session, resumed (or loaded) and put in
-        the prompting mode; None when there is none or it can't be reopened."""
+        the prompting mode; None when there is none, or the agent no longer
+        has it, or it can't be put in the prompting mode (a new one is used).
+        A transient failure fails the turn and keeps the entry, until it has
+        failed REOPEN_ATTEMPTS times in a row."""
         if self._store is None:
             return None
         try:
@@ -286,18 +308,46 @@ class AcpStdioBackend:
                 await self._forget(conversation, stored)
                 return None
             if self._can_resume:
-                resp = await conn.resume_session(session_id=stored, cwd=self._cwd)
+                call = conn.resume_session(session_id=stored, cwd=self._cwd)
             else:
-                resp = await conn.load_session(cwd=self._cwd, session_id=stored)
+                call = conn.load_session(cwd=self._cwd, session_id=stored)
+            resp = await asyncio.wait_for(call, REOPEN_TIMEOUT)
+        except ConnectionError:
+            raise
+        except RequestError as e:
+            if e.code == _NOT_FOUND:
+                log.info("Agent no longer has session %s; starting a new one for %s", stored, conversation)
+                await self._forget(conversation, stored)
+                return None
+            return await self._reopen_failed(conversation, stored, e)
+        except Exception as e:  # incl. timeouts
+            return await self._reopen_failed(conversation, stored, e)
+        try:
+            await self._set_mode(conn, SimpleNamespace(session_id=stored, modes=getattr(resp, "modes", None)))
         except ConnectionError:
             raise
         except Exception as e:
-            log.warning("Could not reopen session %s for %s (%s); starting a new one", stored, conversation, e)
+            # fail closed for this session, but don't block the conversation:
+            # a new session gets its own chance at the prompting mode
+            log.warning("Resumed session %s can't be put in the prompting mode (%s); "
+                        "starting a new one for %s", stored, e, conversation)
             await self._forget(conversation, stored)
             return None
-        await self._set_mode(conn, SimpleNamespace(session_id=stored, modes=getattr(resp, "modes", None)))
+        self._reopen_failures.pop(conversation, None)
+        await self._remember(conversation, stored)  # refresh: recently used stays longest
         log.info("Resumed agent session %s for %s", stored, conversation)
         return stored
+
+    async def _reopen_failed(self, conversation: str, stored: str, error: Exception) -> str | None:
+        n = self._reopen_failures.get(conversation, 0) + 1
+        if n >= REOPEN_ATTEMPTS:
+            log.warning("Could not reopen session %s for %s after %d tries (%s); starting a new one",
+                        stored, conversation, n, error)
+            self._reopen_failures.pop(conversation, None)
+            await self._forget(conversation, stored)
+            return None
+        self._reopen_failures[conversation] = n
+        raise RuntimeError(f"could not reopen the agent session ({error}); try again") from error
 
     async def _set_mode(self, conn, resp) -> None:
         """Put a new session in the prompting mode before its first prompt.
@@ -355,6 +405,7 @@ class AcpStdioBackend:
     async def cancel(self, conversation: str) -> None:
         sid = self._sessions.get(conversation)
         if sid is None:
+            self._cancel_before_start.add(conversation)  # the turn is still opening its session
             return
         # ACP: after session/cancel every pending permission request is
         # answered "cancelled"; withdraw the owner's open questions first,

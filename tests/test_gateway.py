@@ -291,3 +291,23 @@ async def test_pairing_policy_still_issues_codes(tmp_path):
     await drive(gw, signal, None, [msg("+9999", "hi")])
     assert await gw._buffer.get() == []
     assert "pairing approve" in signal.send.call_args.args[1]
+
+
+async def _flood_then_redeliver(gw, signal):
+    await drive(gw, signal, None, [])
+    for i in range(1001):
+        await gw._handle(msg("+9999", f"spam {i}", ts=10_000 + i))
+    trusted = msg("+1111", "real message", ts=42)
+    await gw._handle(trusted)
+    await gw._handle(trusted)  # signal-cli redelivery
+    return [m for m in await gw._buffer.get() if m["phone_number"] == "+1111"]
+
+
+async def test_untrusted_flood_cannot_evict_dedup_allowlist(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="allowlist", allowed_users=["+1111"])
+    assert len(await _flood_then_redeliver(gw, mock_signal())) == 1
+
+
+async def test_untrusted_flood_cannot_evict_dedup_pairing(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="pairing", allowed_users=["+1111"])
+    assert len(await _flood_then_redeliver(gw, mock_signal())) == 1

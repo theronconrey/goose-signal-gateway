@@ -86,6 +86,29 @@ def _dm_policy(value) -> str:
     return value
 
 
+def _allowed_users(value) -> list[str]:
+    """access.allowed_users: a list of phone-number strings. Anything else
+    would fail closed but lock the owner out without saying why."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(
+            f"access.allowed_users must be a list of phone numbers, got {type(value).__name__}: {value!r}"
+        )
+    out = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(
+                f"access.allowed_users entry {item!r} is not a string; quote phone numbers "
+                f'in config.yaml, e.g. - "+15551234567"'
+            )
+        item = item.strip()
+        if not item:
+            raise ValueError("access.allowed_users contains an empty entry")
+        out.append(item)
+    return out
+
+
 def is_loopback_host(host: str) -> bool:
     """True for localhost and loopback IPs. Names that merely resolve to loopback
     are treated as remote, so the warning errs on the side of showing."""
@@ -227,7 +250,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         ),
         access=AccessConfig(
             dm_policy=_dm_policy(ac.get("dm_policy")),
-            allowed_users=ac.get("allowed_users", []),
+            allowed_users=_allowed_users(ac.get("allowed_users")),
         ),
         pairing=PairingConfig(
             storage=_path(p.get("storage"), _STATE / "pairing.json"),

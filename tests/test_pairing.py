@@ -30,9 +30,33 @@ def test_approved_sender_bypasses(store):
     assert store.is_approved("+1111")
 
 
-def test_allowed_users_are_pre_approved(tmp_path):
-    s = PairingStore(tmp_path / "p.json", allowed_users=["+9999"])
-    assert s.is_approved("+9999")
+def test_store_does_not_take_config_allowlist(tmp_path):
+    # config allowlist is TrustPolicy's job; the store must never persist it (G1.7 F1)
+    with pytest.raises(TypeError):
+        PairingStore(tmp_path / "p.json", allowed_users=["+9999"])
+
+
+def test_running_store_sees_external_revoke(tmp_path):
+    # gateway and CLI hold separate stores on one file (G1.7 F2)
+    path = tmp_path / "p.json"
+    gateway_store = PairingStore(path)
+    gateway_store.approve(gateway_store.request_code("+1111"))
+    assert gateway_store.is_approved("+1111")
+
+    cli_store = PairingStore(path)
+    assert cli_store.revoke_approval("+1111")
+
+    assert not gateway_store.is_approved("+1111")
+    gateway_store.request_code("+2222")  # forces a write from the gateway's store
+    assert "+1111" not in json.loads(path.read_text())["approved"]
+
+
+def test_running_store_sees_external_approve(tmp_path):
+    path = tmp_path / "p.json"
+    gateway_store = PairingStore(path)
+    code = gateway_store.request_code("+1111")
+    PairingStore(path).approve(code)
+    assert gateway_store.is_approved("+1111")
 
 
 def test_expired_code_invalid(tmp_path):

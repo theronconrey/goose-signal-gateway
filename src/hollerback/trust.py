@@ -1,8 +1,8 @@
 """
 Who may reach the gateway: one decision for every access.dm_policy.
 
-    pairing    unknown senders get a one-time code; trusted once an operator
-               approves it (access.allowed_users are pre-approved)
+    pairing    access.allowed_users, plus senders an operator approved via a
+               one-time pairing code (stored in pairing.json)
     allowlist  only access.allowed_users; everyone else is dropped silently
     open       everyone (an agent with tools is then reachable by anyone)
 
@@ -38,4 +38,4 @@ class TrustPolicy:
             return True
         if self.policy == "allowlist":
             return sender in self._allowed
-        return self.pairing.is_approved(sender)
+        return sender in self._allowed or self.pairing.is_approved(sender)

@@ -445,7 +445,6 @@ def _pairing_store(cfg: Config):
         path=cfg.pairing.storage,
         code_ttl=timedelta(minutes=cfg.pairing.code_ttl_minutes),
         max_pending=cfg.pairing.max_pending,
-        allowed_users=cfg.access.allowed_users,
     )
 
 
@@ -503,10 +502,25 @@ def pairing_revoke(ctx, source):
     """Revoke an approved sender."""
     cfg = _load_or_exit(ctx.obj["config_path"])
     store = _pairing_store(cfg)
-    if store.revoke_approval(source):
-        console.print(f"[green]✓[/green] Revoked {source}")
-    else:
-        err_console.print(f"[red]Not found in approved list:[/red] {source}")
+    in_config = source in cfg.access.allowed_users
+    removed = store.revoke_approval(source)
+    if removed:
+        console.print(f"[green]✓[/green] Removed pairing approval for {source}")
+    if in_config:
+        err_console.print(
+            f"[yellow]⚠[/yellow] {source} is still trusted: it is listed in access.allowed_users. "
+            f"Remove it from {ctx.obj['config_path']} and restart hollerback."
+        )
+    elif removed and cfg.access.dm_policy != "pairing":
+        err_console.print(
+            f"[yellow]⚠[/yellow] dm_policy is {cfg.access.dm_policy!r}; pairing approvals are not "
+            "used under this policy anyway."
+        )
+    if not removed:
+        if not in_config:
+            err_console.print(f"[red]Not found in approved list:[/red] {source}")
+        sys.exit(1)
+    if in_config:
         sys.exit(1)
 
 

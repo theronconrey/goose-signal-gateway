@@ -67,7 +67,6 @@ class Gateway:
             pairing_store = PairingStore(
                 path=pairing_path,
                 code_ttl=timedelta(minutes=code_ttl_minutes),
-                allowed_users=allowed_users,
             )
         self._trust = TrustPolicy(dm_policy, allowed_users=allowed_users, pairing=pairing_store)
         self._pairing: PairingStore | None = self._trust.pairing
@@ -75,6 +74,8 @@ class Gateway:
         self._sessions: SessionMap | None = None
         self._conv_locks: dict[str, asyncio.Lock] = {}
         self._dedup = MessageDeduplicator()
+        # separate cache so untrusted senders can't evict trusted entries
+        self._untrusted_dedup = MessageDeduplicator()
         self._buffer = MessageBuffer()
         self._acp: AcpClient | None = None
         self._signal: SignalClient | None = None
@@ -263,7 +264,16 @@ class Gateway:
         sender = msg.sender
         text = msg.text.strip()
 
-        if await self._dedup.seen(msg.timestamp, text, sender):
+        # Trust first: nothing below (dedup cache, approvals, buffer, receipts,
+        # agents) may be touched by a message from an untrusted sender.
+        trusted = self._trust.is_trusted(sender)
+        if not trusted and self._pairing is None:
+            log.info("Dropping message from %s: not allowed by dm_policy %r",
+                     sender, self._trust.policy)
+            return
+
+        dedup = self._dedup if trusted else self._untrusted_dedup
+        if await dedup.seen(msg.timestamp, text, sender):
             log.debug("Dropping duplicate from %s ts=%d", sender, msg.timestamp)
             return
 
@@ -271,13 +281,7 @@ class Gateway:
 
         key = ConversationKey(kind="dm", identifier=sender)
 
-        # Trust first: nothing below (approvals, buffer, receipts, agents) may
-        # see a message from an untrusted sender.
-        if not self._trust.is_trusted(sender):
-            if self._pairing is None:
-                log.info("Dropping message from %s: not allowed by dm_policy %r",
-                         sender, self._trust.policy)
-                return
+        if not trusted:
             code = self._pairing.request_code(sender)
             if code is None:
                 reply = ALREADY_PENDING_MESSAGE

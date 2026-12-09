@@ -134,3 +134,17 @@ def test_pairing_approve_expired(tmp_path):
     runner = make_runner()
     result = runner.invoke(cli, ["--config", str(cfg_path), "pairing", "approve", code])
     assert result.exit_code != 0
+
+
+def test_revoke_warns_when_number_is_in_allowed_users(tmp_path):
+    # G1.7 F2: revoking a config-allowlisted number must not claim success
+    cfg_path = tmp_path / "config.yaml"
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    cfg.access.allowed_users = ["+1111"]
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    save_config(cfg, cfg_path)
+    result = CliRunner().invoke(cli, ["--config", str(cfg_path), "pairing", "revoke", "+1111"])
+    assert result.exit_code == 1
+    assert "still trusted" in result.output
+    assert "Revoked" not in result.output

@@ -40,7 +40,7 @@ If you already have an MCP client you like and want it on Signal, hollerback is 
 
 hollerback is one phone - a dedicated Signal number - with two use cases sharing one process and one contact list.
 
-**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`. hollerback doesn't reply by itself: a message waits in the buffer until an agent asks for it.
+**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`. hollerback never answers a message by itself: it waits in the buffer until an agent asks for it.
 
 **Use case 2: You (or an agent you're talking to) use the number to message people.** Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - connects via standard HTTP+Bearer auth and gets tools to send Signal messages, list trusted contacts, and read inbound traffic. Fully model-agnostic. Works today. Have an agent doing long-running work? It can message you direct when the work is complete.
 
@@ -62,7 +62,7 @@ One phone, two use cases. They share the trust policy, the contact pool, and the
 | &nbsp;&nbsp;Identify the gateway and check the Signal connection | ✅ |
 
 - ✅ works today
-- ❌ not done: hollerback never replies by itself; an agent reads and replies through the MCP tools
+- ❌ not done: hollerback never answers a message by itself; an agent reads and replies through the MCP tools
 
 hollerback itself sends the read receipt when it buffers a trusted message, whichever client reads it.
 

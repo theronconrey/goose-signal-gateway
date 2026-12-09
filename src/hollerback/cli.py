@@ -114,20 +114,27 @@ def start(ctx, account, detach, log_level):
         err_console.print(f"[red]Cannot start:[/red] {e}")
         sys.exit(1)
 
-    loop = asyncio.new_event_loop()
+    asyncio.run(_serve(gw))
 
-    def _shutdown(*_):
+
+async def _serve(gw) -> None:
+    """Run the gateway until SIGINT/SIGTERM, then let Gateway.stop() finish.
+
+    A second signal while stopping exits at once, for a shutdown that hangs.
+    """
+    loop = asyncio.get_running_loop()
+    stopping = asyncio.Event()
+
+    def _on_signal(signame):
+        if stopping.is_set():
+            err_console.print(f"\n{signame} again: exiting without a clean shutdown.")
+            os._exit(1)
         console.print("\nShutting down...")
-        loop.create_task(gw.stop())
-        loop.stop()
+        stopping.set()
 
-    loop.add_signal_handler(signal.SIGINT, _shutdown)
-    loop.add_signal_handler(signal.SIGTERM, _shutdown)
-
-    try:
-        loop.run_until_complete(gw.start())
-    finally:
-        loop.close()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, _on_signal, sig.name)
+    await gw.run(stopping)
 
 
 def _start_detached():

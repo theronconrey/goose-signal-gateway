@@ -265,3 +265,183 @@ async def test_pairing_store_oserror_drops_message_without_raising(tmp_path, mon
     await drive(gw, signal, [msg("+1111", "hi again", ts=2)])  # must not raise
     signal.send.assert_not_called()
     assert await gw._buffer.get() == []
+
+
+# ── G2.6: graceful shutdown ──────────────────────────────────────────────────
+
+import os
+import signal as signal_mod
+import socket
+
+import pytest
+
+from hollerback import cli
+from hollerback.config import AgentEntry
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class FakeSignalClient:
+    """Stands in for SignalClient inside Gateway.start(): records sends in
+    order, yields the queued messages, then blocks like a quiet SSE stream."""
+
+    def __init__(self, *_, **__):
+        self.events: list[str] = []
+        self.inbound: list[IncomingMessage] = []
+        self.receipt_gate = asyncio.Event()
+        self.receipt_gate.set()
+        self.receipt_started = asyncio.Event()
+        self.send_gate = asyncio.Event()
+        self.send_gate.set()
+        self.closed = False
+
+    async def subscribe(self):
+        for m in self.inbound:
+            yield m
+        await asyncio.Event().wait()
+
+    async def send(self, to, text):
+        await self.send_gate.wait()
+        self.events.append(f"send:{text}")
+        return 1
+
+    async def send_read_receipt(self, to, timestamps):
+        self.receipt_started.set()
+        await self.receipt_gate.wait()
+        self.events.append("receipt")
+
+    async def close(self):
+        self.closed = True
+        self.events.append("close")
+
+
+@pytest.fixture
+def fake_signal(monkeypatch):
+    client = FakeSignalClient()
+    monkeypatch.setattr("hollerback.gateway.SignalClient", lambda *a, **k: client)
+    return client
+
+
+async def test_shutdown_runs_stop_drains_in_flight_then_notifies(tmp_path, fake_signal):
+    gw = build_gateway(tmp_path, home_conversation="+12220000000")
+    fake_signal.inbound = [msg("+1111", "hello", ts=9)]
+    fake_signal.receipt_gate.clear()  # the handler is mid-flight at shutdown
+    stop = asyncio.Event()
+    run = asyncio.create_task(gw.run(stop))
+
+    await asyncio.wait_for(fake_signal.receipt_started.wait(), 2)
+    stop.set()
+    await asyncio.sleep(0.05)
+    assert not run.done()  # waiting on the in-flight handler, not abandoning it
+    fake_signal.receipt_gate.set()
+    await asyncio.wait_for(run, 2)
+
+    assert fake_signal.events == [
+        "send:hollerback started.", "receipt", "send:hollerback stopping.", "close"]
+    assert [m["text"] for m in await gw._buffer.get()] == ["hello"]
+
+
+async def test_shutdown_runs_stop_once_when_called_twice(tmp_path, fake_signal):
+    gw = build_gateway(tmp_path, home_conversation="+12220000000")
+    stop = asyncio.Event()
+    run = asyncio.create_task(gw.run(stop))
+    await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.gather(gw.stop(), asyncio.wait_for(run, 2))
+    assert fake_signal.events.count("send:hollerback stopping.") == 1
+    assert fake_signal.events.count("close") == 1
+
+
+async def test_shutdown_runs_stop_when_signalled_during_startup(tmp_path, fake_signal):
+    # the startup notice is still in flight when the signal lands
+    gw = build_gateway(tmp_path, home_conversation="+12220000000")
+    fake_signal.send_gate.clear()
+    stop = asyncio.Event()
+    run = asyncio.create_task(gw.run(stop))
+    await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.sleep(0.05)
+    fake_signal.send_gate.set()  # lets the stopping notice through
+    await asyncio.wait_for(run, 2)
+    assert fake_signal.closed
+    assert gw._intake_task is None  # intake never started
+
+
+async def test_shutdown_runs_stop_after_start_failure(tmp_path, fake_signal):
+    gw = build_gateway(tmp_path)
+
+    async def boom():
+        raise RuntimeError("stream setup failed")
+
+    gw._run_loop = boom
+    with pytest.raises(RuntimeError, match="stream setup failed"):
+        await asyncio.wait_for(gw.run(asyncio.Event()), 2)
+    assert fake_signal.closed
+
+
+async def test_shutdown_runs_stop_stops_mcp_server_without_taking_signals(tmp_path, fake_signal):
+    port = free_port()
+    gw = build_gateway(tmp_path, mcp_enabled=True, mcp_port=port,
+                       mcp_agents=[AgentEntry(name="test", key="k" * 32)])
+    before = signal_mod.getsignal(signal_mod.SIGTERM)
+    stop = asyncio.Event()
+    run = asyncio.create_task(gw.run(stop))
+
+    for _ in range(100):  # wait for uvicorn to bind
+        try:
+            _, w = await asyncio.open_connection("127.0.0.1", port)
+            w.close()
+            break
+        except OSError:
+            await asyncio.sleep(0.05)
+    else:
+        pytest.fail("MCP server never started")
+    # uvicorn must not have replaced the process's handlers (G2.6)
+    assert signal_mod.getsignal(signal_mod.SIGTERM) is before
+
+    stop.set()
+    await asyncio.wait_for(run, 10)
+    assert gw._mcp_task.done()
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", port)
+
+
+async def test_shutdown_runs_stop_on_sigterm_through_cli(monkeypatch):
+    # cli._serve wires SIGTERM to the stop event and waits for gw.run
+    class FakeGateway:
+        stopped = False
+
+        async def run(self, stop_event):
+            os.kill(os.getpid(), signal_mod.SIGTERM)
+            await asyncio.wait_for(stop_event.wait(), 2)
+            self.stopped = True
+
+    gw = FakeGateway()
+    await cli._serve(gw)
+    assert gw.stopped
+    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGTERM)
+    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGINT)
+
+
+async def test_shutdown_runs_stop_second_signal_forces_exit(monkeypatch):
+    exits = []
+    monkeypatch.setattr(cli.os, "_exit", lambda code: exits.append(code))
+
+    class FakeGateway:
+        async def run(self, stop_event):
+            os.kill(os.getpid(), signal_mod.SIGINT)
+            await asyncio.wait_for(stop_event.wait(), 2)
+            os.kill(os.getpid(), signal_mod.SIGINT)
+            for _ in range(50):
+                if exits:
+                    return
+                await asyncio.sleep(0.01)
+
+    await cli._serve(FakeGateway())
+    assert exits == [1]
+    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGTERM)
+    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGINT)

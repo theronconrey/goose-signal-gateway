@@ -7,6 +7,7 @@ replies on an agent's behalf; agents read and send through MCP.
 """
 
 import asyncio
+import contextlib
 import logging
 from pathlib import Path
 
@@ -23,6 +24,10 @@ from .signal_client import IncomingMessage, SignalClient
 from .trust import TrustPolicy
 
 log = logging.getLogger(__name__)
+
+# Bounds on shutdown so a stuck agent connection can't hold the process.
+# Channel sessions keep /events open; uvicorn closes them after this long.
+MCP_SHUTDOWN_GRACE = 5.0
 
 _STATE = Path.home() / ".local" / "state" / "hollerback"  # same default as config
 DEFAULT_PAIRING_PATH = _STATE / "pairing.json"
@@ -84,6 +89,10 @@ class Gateway:
 
         self._tasks: set[asyncio.Task] = set()
         self._accepting = True
+        self._intake_task: asyncio.Task | None = None
+        self._mcp_task: asyncio.Task | None = None
+        self._mcp_server = None
+        self._stop_task: asyncio.Task | None = None
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
@@ -100,7 +109,7 @@ class Gateway:
             log.info("dm_policy=%s", self._trust.policy)
 
         if self._mcp_enabled:
-            asyncio.create_task(self._run_mcp(self._mcp_agents))
+            self._mcp_task = asyncio.create_task(self._run_mcp(self._mcp_agents))
             log.info("MCP server starting on port %d", self._mcp_port)
         else:
             log.warning("MCP server disabled: inbound messages are buffered but no agent can read them")
@@ -111,22 +120,76 @@ class Gateway:
             except Exception as e:
                 log.warning("Failed to send startup notification: %s", e)
 
-        await self._run_loop()
+        if not self._accepting:  # stop() landed during startup
+            return
+        self._intake_task = asyncio.create_task(self._run_loop())
+        try:
+            await self._intake_task
+        except asyncio.CancelledError:
+            # stop() cancels intake on purpose; anything else is ours to pass on
+            current = asyncio.current_task()
+            if self._accepting or (current and current.cancelling()):
+                raise
+
+    async def run(self, stop_event: asyncio.Event):
+        """Run until stop_event is set or start() fails, then stop() fully.
+
+        The CLI sets stop_event from SIGINT/SIGTERM. stop() always runs to
+        completion before this returns; a start() failure is re-raised after.
+        """
+        run = asyncio.create_task(self.start())
+        waiter = asyncio.create_task(stop_event.wait())
+        try:
+            await asyncio.wait({run, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+            # end start() first, so a signal during startup can't race it into
+            # creating the Signal client or MCP task after stop() looked
+            self._accepting = False
+            if not run.done():
+                run.cancel()
+            await asyncio.wait({run})
+            await self.stop()
+        if not run.cancelled() and run.exception() is not None:
+            raise run.exception()  # surface a start() failure
 
     async def stop(self):
+        """Stop intake, drain in-flight messages, stop MCP, send the notice,
+        close Signal. Safe to call more than once; later calls wait for the first."""
+        if self._stop_task is None:
+            self._stop_task = asyncio.create_task(self._stop())
+        await asyncio.shield(self._stop_task)
+
+    async def _stop(self):
         self._accepting = False
+        if self._intake_task and not self._intake_task.done():
+            self._intake_task.cancel()  # the SSE read blocks until the next event
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._intake_task
+
         if self._tasks:
             log.info("Draining %d in-flight message(s)...", len(self._tasks))
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
+        # after the drain and before the notice: agent sends already in
+        # flight finish (up to the grace period) before Signal is closed
+        if self._mcp_task and not self._mcp_task.done():
+            if self._mcp_server is not None:
+                self._mcp_server.should_exit = True
+            else:
+                self._mcp_task.cancel()  # still starting up
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._mcp_task
+
         if self._home_conversation and self._signal:
             try:
                 await self._signal.send(self._home_conversation, "hollerback stopping.")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("Failed to send stopping notification: %s", e)
 
         if self._signal:
             await self._signal.close()
+        log.info("Gateway stopped.")
 
     # ── MCP server ───────────────────────────────────────────────────────────
 
@@ -148,8 +211,10 @@ class Gateway:
             host=self._mcp_host,
             port=self._mcp_port,
             log_level="warning",
+            timeout_graceful_shutdown=MCP_SHUTDOWN_GRACE,
         )
-        server = uvicorn.Server(config)
+        server = _mcp_server_class()(config)
+        self._mcp_server = server
         await server.serve()
 
     # ── main loop ─────────────────────────────────────────────────────────────
@@ -225,3 +290,18 @@ class Gateway:
         except Exception as e:
             log.warning("Could not send %s to %s: %s",
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
+
+
+def _mcp_server_class():
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        # uvicorn replaces the process's SIGINT/SIGTERM handlers while it
+        # serves and re-raises the signal when it exits, which took shutdown
+        # away from the gateway. The gateway owns signals; it stops this
+        # server through should_exit.
+        def capture_signals(self):
+            return contextlib.nullcontext()
+
+    return Server
+

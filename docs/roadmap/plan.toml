@@ -502,7 +502,7 @@ paths = ["src/hollerback", "tests"]
 id = "G2.5"
 milestone = "M2"
 title = "Permission relay to the owner"
-outcome = "With experimental['claude/channel/permission'] declared, permission_request events go to the owner's Signal (new config: access.owner, an ACI). 'yes <id>' or 'no <id>' from the owner's ACI becomes notifications/claude/channel/permission; replies from anyone else are ignored; no answer within the timeout means no verdict is sent (the terminal prompt stays). Built on approvals.py."
+outcome = "With experimental['claude/channel/permission'] declared, permission_request events go to the owner's Signal (new config: access.owner, an ACI). 'yes <id>' or 'no <id>' from the owner's ACI becomes notifications/claude/channel/permission; replies from anyone else are ignored; no answer within the timeout means no verdict is sent (the terminal prompt stays). Implemented in the channel, not on approvals.py: that module waits per conversation and denies on timeout, which doesn't fit Claude Code's id-carrying requests or the no-verdict-on-timeout rule; approvals.py stays for M3."
 depends = ["G2.4"]
 paths = ["src/hollerback", "tests"]
 

@@ -54,3 +54,22 @@ def detect_structural_markdown(text: str) -> str | None:
         + ", ".join(problems)
         + ". Rewrite as prose paragraphs — bare URLs, no headings/fences/lists — and resend."
     )
+
+
+def flatten_markdown(text: str) -> str:
+    """Rewrite structural Markdown as plain text Signal displays well.
+
+    For text hollerback sends on an agent's behalf (M3 backends), where there is
+    no tool call to reject and retry: headings lose their #, code fence lines
+    are dropped (the code stays), bullet markers become •, and [text](url)
+    becomes "text (url)". Inline emphasis is left alone, as for MCP sends.
+    """
+    out = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            continue
+        line = re.sub(r"^(\s*)#{1,6} (?=\S)", r"\1", line)
+        line = re.sub(r"^(\s*)[-*+] (?=\S)", r"\1• ", line)
+        out.append(line)
+    flat = "\n".join(out)
+    return re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", r"\1 (\2)", flat).strip()

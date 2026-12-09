@@ -79,7 +79,7 @@ def _build_gateway(cfg: Config, acct: str):
         mcp_style_prompt=cfg.signal.style_prompt,
         signal_cli_host=cfg.daemon.signal_cli_host,
         signal_cli_port=cfg.daemon.signal_cli_port,
-        agent_backend=build_backend(cfg.agent.backend),
+        agent_backend=build_backend(cfg.agent),
         agent_busy=cfg.agent.busy,
     )
 

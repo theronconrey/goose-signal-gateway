@@ -46,10 +46,18 @@ class AgentBackend(Protocol):
         having run or succeeded."""
 
 
-def build_backend(name: str, ask_permission: PermissionCallback | None = None) -> AgentBackend | None:
-    """The configured backend, or None for `none`."""
+def build_backend(agent_cfg, ask_permission: PermissionCallback | None = None) -> AgentBackend | None:
+    """The backend `agent_cfg` (config.AgentConfig, or just a backend name)
+    describes, or None for `none`."""
+    name = agent_cfg if isinstance(agent_cfg, str) else agent_cfg.backend
     if name == "none":
         return None
+    if name == "acp-stdio":
+        if isinstance(agent_cfg, str):
+            raise ValueError("agent.backend acp-stdio needs agent.command")
+        from .acp_stdio import AcpStdioBackend
+        return AcpStdioBackend(agent_cfg.command, cwd=agent_cfg.cwd,
+                               inherit_env=agent_cfg.inherit_env, ask_permission=ask_permission)
     if name in BACKENDS:
         raise ValueError(f"agent.backend {name!r} is not available in this version yet")
     raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {name!r}")

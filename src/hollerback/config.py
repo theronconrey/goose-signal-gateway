@@ -215,6 +215,11 @@ class AgentConfig:
     backend: str = "none"
     # a message arriving while its conversation's turn runs: "queue" or "cancel"
     busy: str = "queue"
+    # acp-stdio: the agent command (argv list), its working directory, and the
+    # environment variable names passed through to it (PATH and HOME always are)
+    command: list[str] = field(default_factory=list)
+    cwd: str | None = None
+    inherit_env: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -320,7 +325,21 @@ def _agent(ag: dict) -> AgentConfig:
         raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {backend!r}")
     if busy not in BUSY_POLICIES:
         raise ValueError(f"agent.busy must be one of {', '.join(BUSY_POLICIES)}, got {busy!r}")
-    return AgentConfig(backend=backend, busy=busy)
+    command = ag.get("command") or []
+    if isinstance(command, str):
+        import shlex
+        command = shlex.split(command)
+    if not isinstance(command, list) or not all(isinstance(c, str) and c for c in command):
+        raise ValueError(f"agent.command must be a command line or a list of strings, got {command!r}")
+    if backend == "acp-stdio" and not command:
+        raise ValueError("agent.backend acp-stdio needs agent.command, e.g. claude-agent-acp")
+    inherit = ag.get("inherit_env") or []
+    if not isinstance(inherit, list) or not all(isinstance(v, str) and v for v in inherit):
+        raise ValueError(f"agent.inherit_env must be a list of variable names, got {inherit!r}")
+    cwd = ag.get("cwd")
+    if cwd is not None and not isinstance(cwd, str):
+        raise ValueError(f"agent.cwd must be a path, got {cwd!r}")
+    return AgentConfig(backend=backend, busy=busy, command=command, cwd=cwd, inherit_env=inherit)
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -357,6 +376,9 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
         "agent": {
             "backend": config.agent.backend,
             "busy": config.agent.busy,
+            "command": config.agent.command,
+            "cwd": config.agent.cwd,
+            "inherit_env": config.agent.inherit_env,
         },
         "home_conversation": config.home_conversation,
     }

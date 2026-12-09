@@ -21,6 +21,7 @@ classifiers = [
     "Topic :: Internet",
 ]
 dependencies = [
+    "agent-client-protocol~=1.1",
     "click>=8.3.2",
     "httpx>=0.28.1",
     "mcp>=1.27.0",

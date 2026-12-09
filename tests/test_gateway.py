@@ -410,7 +410,15 @@ async def test_shutdown_runs_stop_stops_mcp_server_without_taking_signals(tmp_pa
         await asyncio.open_connection("127.0.0.1", port)
 
 
-async def test_shutdown_runs_stop_on_sigterm_through_cli(monkeypatch):
+@pytest.fixture
+async def restore_loop_signals():
+    yield
+    loop = asyncio.get_running_loop()
+    for sig in (signal_mod.SIGINT, signal_mod.SIGTERM):
+        loop.remove_signal_handler(sig)  # no-op when _serve already did it
+
+
+async def test_shutdown_runs_stop_on_sigterm_through_cli(restore_loop_signals):
     # cli._serve wires SIGTERM to the stop event and waits for gw.run
     class FakeGateway:
         stopped = False
@@ -423,11 +431,9 @@ async def test_shutdown_runs_stop_on_sigterm_through_cli(monkeypatch):
     gw = FakeGateway()
     await cli._serve(gw)
     assert gw.stopped
-    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGTERM)
-    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGINT)
 
 
-async def test_shutdown_runs_stop_second_signal_forces_exit(monkeypatch):
+async def test_shutdown_runs_stop_second_signal_forces_exit(monkeypatch, restore_loop_signals):
     exits = []
     monkeypatch.setattr(cli.os, "_exit", lambda code: exits.append(code))
 
@@ -443,5 +449,49 @@ async def test_shutdown_runs_stop_second_signal_forces_exit(monkeypatch):
 
     await cli._serve(FakeGateway())
     assert exits == [1]
-    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGTERM)
-    asyncio.get_running_loop().remove_signal_handler(signal_mod.SIGINT)
+
+
+async def test_shutdown_runs_stop_direct_stop_before_start(tmp_path, fake_signal):
+    # F1: a stop() that finishes before start() runs leaves nothing behind
+    gw = build_gateway(tmp_path, mcp_enabled=True, mcp_port=free_port(),
+                       mcp_agents=[AgentEntry(name="test", key="k" * 32)])
+    await gw.stop()
+    await asyncio.wait_for(gw.start(), 1)
+    assert gw._signal is None and gw._mcp_task is None
+
+
+async def test_shutdown_runs_stop_signal_handlers_removed_after_run(restore_loop_signals):
+    # F3: after a clean stop, SIGINT/SIGTERM are no longer routed to _serve
+    class FakeGateway:
+        async def run(self, stop_event):
+            return
+
+    await cli._serve(FakeGateway())
+    loop = asyncio.get_running_loop()
+    assert not loop.remove_signal_handler(signal_mod.SIGINT)
+    assert not loop.remove_signal_handler(signal_mod.SIGTERM)
+
+
+async def test_shutdown_runs_stop_cancel_of_stop_is_not_swallowed(tmp_path, fake_signal):
+    # F2: cancelling the stop task itself propagates instead of being eaten
+    gw = build_gateway(tmp_path)
+    gw._signal = fake_signal
+    release = asyncio.Event()
+
+    async def slow_to_cancel():  # an intake task that takes a while to end
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    gw._intake_task = asyncio.create_task(slow_to_cancel())
+    await asyncio.sleep(0)
+    stopper = asyncio.create_task(gw._stop())
+    await asyncio.sleep(0.01)
+    stopper.cancel()  # lands while _stop waits on the intake task
+    await asyncio.sleep(0.01)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopper
+    assert not fake_signal.closed

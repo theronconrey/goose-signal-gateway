@@ -132,9 +132,15 @@ async def _serve(gw) -> None:
         console.print("\nShutting down...")
         stopping.set()
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    sigs = (signal.SIGINT, signal.SIGTERM)
+    for sig in sigs:
         loop.add_signal_handler(sig, _on_signal, sig.name)
-    await gw.run(stopping)
+    try:
+        await gw.run(stopping)
+    finally:
+        # a stop that already finished must not turn a late signal into os._exit
+        for sig in sigs:
+            loop.remove_signal_handler(sig)
 
 
 def _start_detached():

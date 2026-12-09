@@ -97,6 +97,8 @@ class Gateway:
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     async def start(self):
+        if not self._accepting:  # stopped before it started (F1, G2.6 review)
+            return
         if not is_loopback_host(self._signal_cli_host):
             log.warning(SIGNAL_CLI_REMOTE_WARNING)
         self._signal = SignalClient(self._signal_account, host=self._signal_cli_host, port=self._signal_cli_port)
@@ -164,8 +166,7 @@ class Gateway:
         self._accepting = False
         if self._intake_task and not self._intake_task.done():
             self._intake_task.cancel()  # the SSE read blocks until the next event
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._intake_task
+            await _await_quietly(self._intake_task)
 
         if self._tasks:
             log.info("Draining %d in-flight message(s)...", len(self._tasks))
@@ -178,8 +179,7 @@ class Gateway:
                 self._mcp_server.should_exit = True
             else:
                 self._mcp_task.cancel()  # still starting up
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._mcp_task
+            await _await_quietly(self._mcp_task)
 
         if self._home_conversation and self._signal:
             try:
@@ -290,6 +290,19 @@ class Gateway:
         except Exception as e:
             log.warning("Could not send %s to %s: %s",
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
+
+
+async def _await_quietly(task: asyncio.Task) -> None:
+    """Wait for a task we told to end, ignoring how it ended, but let a
+    cancel aimed at the caller through."""
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current and current.cancelling():
+            raise
+    except Exception as e:
+        log.debug("%s ended with %r during shutdown", task.get_name(), e)
 
 
 def _mcp_server_class():

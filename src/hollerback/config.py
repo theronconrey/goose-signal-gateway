@@ -236,15 +236,15 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     def _path(val: str | None, default: Path) -> Path:
         return Path(os.path.expanduser(val)) if val else default
 
-    d = raw.get("daemon", {})
+    d = raw.get("daemon") or {}
     _warn_legacy_goosed_keys(raw)
-    ac = raw.get("access", {})
-    p = raw.get("pairing", {})
-    s = raw.get("sessions", {})
-    lo = raw.get("logging", {})
-    st = raw.get("stream", {})
-    mc = raw.get("mcp", {})
-    sg = raw.get("signal", {})
+    ac = raw.get("access") or {}
+    p = raw.get("pairing") or {}
+    s = raw.get("sessions") or {}
+    lo = raw.get("logging") or {}
+    st = raw.get("stream") or {}
+    mc = raw.get("mcp") or {}
+    sg = raw.get("signal") or {}
 
     agents_raw = mc.get("agents", [])
     if agents_raw:

@@ -69,7 +69,7 @@ async def test_duplicate_dropped(tmp_path):
 
 
 async def test_no_network_call_while_intake_lock_held(tmp_path):
-    # G1.2 review F8 (deferred to G1.1): sends happen only after intake
+    # Regression guard for G1.2 review F8: sends happen only after intake
     gw = build_gateway(tmp_path, dm_policy="pairing")
     signal = mock_signal()
 
@@ -82,6 +82,16 @@ async def test_no_network_call_while_intake_lock_held(tmp_path):
     gw._pairing.approve(gw._pairing.request_code("+1111"))
     await drive(gw, signal, [msg("+1111", "hi", ts=1), msg("+9999", "who?", ts=2)])
     assert signal.send.await_count == 1 and signal.send_read_receipt.await_count == 1
+
+
+def test_gateway_has_no_approvals_wiring():
+    # The pre-G1.1 F8 path was approvals.handle_reply sending while the intake
+    # lock was held; with approvals unwired that path cannot exist. This test,
+    # unlike the one above, fails against c42ca9f.
+    import inspect
+    import hollerback.gateway as gateway_module
+    source = inspect.getsource(gateway_module)
+    assert "approvals" not in source and "ApprovalCoordinator" not in source
 
 
 # ── dm_policy enforcement (G1.7) ──────────────────────────────────────────────

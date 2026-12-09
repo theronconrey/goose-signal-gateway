@@ -56,7 +56,7 @@ def test_doctor_config_check_passes(tmp_path):
     assert "✓" in result.output
 
 
-# ── sessions ──────────────────────────────────────────────────────────────────
+# ── pairing ───────────────────────────────────────────────────────────────────
 
 def test_pairing_list_empty(tmp_path):
     cfg_path = write_config(tmp_path)

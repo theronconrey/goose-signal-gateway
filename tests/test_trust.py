@@ -185,3 +185,11 @@ def test_legacy_goosed_keys_not_written_back(tmp_path):
     save_config(load_config(path), path)
     raw = yaml.safe_load(path.read_text())
     assert "acp" not in raw and "provider" not in raw.get("signal", {})
+
+
+@pytest.mark.parametrize("section", ["daemon", "access", "pairing", "sessions", "logging", "stream", "mcp", "signal"])
+def test_empty_config_section_loads_with_defaults(tmp_path, section):
+    # e.g. after deleting the deprecated keys, `signal:` is left with no value
+    path = tmp_path / "config.yaml"
+    path.write_text(f"{section}:\n")
+    load_config(path)

@@ -506,3 +506,6 @@ title = "Per-agent scoping: which MCP agent keys may message which contacts"
 
 [[backlog]]
 title = "Report Signal safety-number changes for paired contacts and require re-approval"
+
+[[backlog]]
+title = "Group messages: the SSE parser ignores groupInfo, so group messages are handled as DMs from the sender and unknown group members get pairing-code DMs (found in G1.7 review)"

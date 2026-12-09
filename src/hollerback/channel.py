@@ -386,7 +386,7 @@ class Channel:
                 code = e.response.status_code
                 hint = {401: "check the agent key (mcp.agents)",
                         421: "the gateway rejected the Host header; use a loopback mcp.host",
-                        404: "is this hollerback 0.2+ with /events?"}.get(code, "")
+                        404: "is this hollerback 0.3+ with /events?"}.get(code, "")
                 log.error("gateway /events returned HTTP %d%s; retrying in %.0fs",
                           code, f" ({hint})" if hint else "", max(delay, 30.0))
                 delay = wait = max(delay, 30.0)  # permanent-looking: retry slowly

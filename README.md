@@ -219,7 +219,7 @@ hollerback start              # foreground, for debugging
 |--------------|------------|
 | The gateway won't start with `mcp.enabled` and no `mcp.agents`; 0.2.0 ran the MCP server without authentication. | Add an agent key (`hollerback setup` creates one) or set `mcp.enabled: false`. |
 | New config key `access.owner` (optional): the Signal account ID allowed to answer the channel's permission requests. | Set it to use [phone approvals](#claude-code-channel). |
-| Ctrl-C and SIGTERM finish in-flight messages and send the "stopping" notice before exiting. | Nothing. |
+| Ctrl-C and SIGTERM finish in-flight messages, and send the "stopping" notice when `home_conversation` is set, before exiting. | Nothing. |
 
 ---
 
@@ -409,7 +409,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 - **Trust follows the Signal account.** Pairing approvals are keyed on the sender's ACI, so a reassigned phone number doesn't inherit them. `access.allowed_users` can only match by number; keep it current.
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
 - **The MCP server always needs a key.** The gateway refuses to start with MCP enabled and `mcp.agents` empty. `hollerback setup` always creates a `default` key.
-- **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and ignores `yes`/`no` replies from anyone else.
+- **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and only the owner's `yes`/`no` replies count as answers; from anyone else they arrive as ordinary messages.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
 - **signal-cli key material** at `~/.local/share/signal-cli` (mode 0700). Do not expose it.

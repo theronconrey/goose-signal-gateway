@@ -88,8 +88,10 @@ class MultiKeyTokenVerifier:
         self._agents = agents
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        # compare bytes: compare_digest raises TypeError on non-ASCII str
+        candidate = token.encode("utf-8", "surrogatepass")
         for name, key in self._agents:
-            if _secrets.compare_digest(token, key):
+            if _secrets.compare_digest(candidate, key.encode("utf-8")):
                 return AccessToken(token=token, client_id=name, scopes=[])
         return None
 
@@ -270,12 +272,20 @@ def build_mcp_server(
             log.error("MCP send_signal_message failed: %s", e)
             return {"success": False, "error": str(e)}
 
+    from mcp.server.transport_security import TransportSecurityMiddleware
+    _transport_security = TransportSecurityMiddleware(mcp.settings.transport_security)
+
     @mcp.custom_route("/events", methods=["GET"])
     async def inbound_events(request):
         """Server-sent events: one `message` event per new inbound message from a
         sender who is trusted when the event is delivered. Requires an agent key
         (Authorization: Bearer <key>), like the MCP endpoint."""
         from starlette.responses import JSONResponse, StreamingResponse
+
+        # same Host/Origin (DNS-rebinding) check FastMCP applies to /mcp
+        rejected = await _transport_security.validate_request(request)
+        if rejected is not None:
+            return rejected
 
         auth = request.headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else ""
@@ -287,6 +297,12 @@ def build_mcp_server(
             try:
                 yield ": connected\n\n"
                 while True:
+                    if q.empty() and message_buffer.overflowed(q):
+                        # this client fell 1000 messages behind and missed some:
+                        # say so and end the stream; it should reconnect and
+                        # backfill with get_messages(since=<last id>)
+                        yield "event: overflow\ndata: {}\n\n"
+                        return
                     try:
                         m = await asyncio.wait_for(q.get(), timeout=15)
                     except asyncio.TimeoutError:
@@ -298,7 +314,7 @@ def build_mcp_server(
                         config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
                         if m["aci"] not in acis and m["phone_number"] not in config_numbers:
                             continue  # no longer trusted
-                    yield f"event: message\ndata: {json.dumps(m)}\n\n"
+                    yield f"id: {m['timestamp']}\nevent: message\ndata: {json.dumps(m)}\n\n"
             finally:
                 message_buffer.unsubscribe(q)
 

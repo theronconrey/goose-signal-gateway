@@ -19,6 +19,7 @@ class MessageBuffer:
         self._numbers: dict[str, str | None] = {}  # aci -> last number seen
         self._max_senders = max_senders
         self._subscribers: set[asyncio.Queue] = set()
+        self._overflowed: set[int] = set()  # id() of queues that dropped messages
 
     # ── live subscriptions (the /events stream) ─────────────────────────────
 
@@ -30,6 +31,11 @@ class MessageBuffer:
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
         self._subscribers.discard(q)
+        self._overflowed.discard(id(q))
+
+    def overflowed(self, q: asyncio.Queue) -> bool:
+        """True once q dropped a message; it gets no more until resubscribed."""
+        return id(q) in self._overflowed
 
     def subscriber_count(self) -> int:
         return len(self._subscribers)
@@ -44,11 +50,14 @@ class MessageBuffer:
                 self._store[aci] = deque(maxlen=_MAX_PER_CONTACT)
             entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp}
             self._store[aci].append(entry)
-            for q in self._subscribers:
+            for q in list(self._subscribers):
                 try:
                     q.put_nowait(dict(entry))
                 except asyncio.QueueFull:
-                    pass  # a stalled subscriber misses messages; get_messages still has them
+                    # stop feeding it: the stream reports the gap and closes,
+                    # and the client backfills from get_messages
+                    self._subscribers.discard(q)
+                    self._overflowed.add(id(q))
             self._last_seen[aci] = time.time()
             self._numbers[aci] = number
 

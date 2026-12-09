@@ -150,3 +150,75 @@ async def test_inbound_stream_unsubscribes_on_disconnect(served):
     await collect(url, KEY, 0, 0.3)
     await asyncio.sleep(0.2)
     assert gw._buffer.subscriber_count() == 0
+
+
+# ── G2.2 review follow-ups ───────────────────────────────────────────────────
+
+async def test_events_carry_an_id_for_backfill(served):
+    gw, url = served
+    reader = asyncio.create_task(collect_raw(url, KEY, 1.5))
+    await asyncio.sleep(0.3)
+    await gw._handle(msg(ACI_OK, None, "with id", 42))
+    raw = await reader
+    assert "id: 42\nevent: message" in raw
+
+
+async def test_overflow_is_reported_and_stream_closes(served):
+    gw, url = served
+    reader = asyncio.create_task(collect_raw(url, KEY, 5))
+    await asyncio.sleep(0.3)
+    [q] = list(gw._buffer._subscribers)
+    for i in range(q.maxsize + 5):                      # outrun the client
+        q.put_nowait({"phone_number": None, "aci": ACI_OK, "text": "x", "timestamp": i}) if not q.full() else None
+    await gw._buffer.append(ACI_OK, None, "dropped", 99999)  # the one that overflows
+    raw = await reader
+    assert raw.rstrip().endswith("event: overflow\ndata: {}")
+    assert gw._buffer.subscriber_count() == 0
+
+
+async def test_non_ascii_token_is_401_not_500(served):
+    _, url = served
+    async with httpx.AsyncClient() as client:
+        # raw UTF-8 bytes on the wire, as a hostile client could send
+        r = await client.get(url + "/events",
+                             headers=[(b"Authorization", "Bearer clé-ünïcode".encode("utf-8"))])
+    assert r.status_code == 401
+
+
+async def test_events_rejects_foreign_host_header(served):
+    _, url = served
+    async with httpx.AsyncClient() as client:
+        r = await client.get(url + "/events", headers={"Authorization": f"Bearer {KEY}", "Host": "evil.example"})
+    assert r.status_code in (400, 403, 421)
+
+
+@pytest.mark.parametrize("key", ["", "short", 12345678901234567890])
+def test_unusable_agent_keys_rejected_at_load(tmp_path, key):
+    import yaml
+    from hollerback.config import load_config
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"mcp": {"enabled": True, "agents": [{"name": "a", "key": key}]}}))
+    with pytest.raises(ValueError, match="mcp.agents"):
+        load_config(path)
+
+
+def test_legacy_secret_is_validated_too(tmp_path):
+    import yaml
+    from hollerback.config import load_config
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"mcp": {"enabled": True, "secret": "tiny"}}))
+    with pytest.raises(ValueError, match="mcp.agents"):
+        load_config(path)
+
+
+async def collect_raw(url, key, timeout):
+    out = []
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("GET", url + "/events", headers={"Authorization": f"Bearer {key}"}) as resp:
+            try:
+                async with asyncio.timeout(timeout):
+                    async for chunk in resp.aiter_text():
+                        out.append(chunk)
+            except TimeoutError:
+                pass
+    return "".join(out)

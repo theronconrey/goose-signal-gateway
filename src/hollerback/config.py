@@ -241,6 +241,13 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         agents = [AgentEntry(name="default", key=mc["secret"])]
     else:
         agents = []
+    for a in agents:
+        if not isinstance(a.name, str) or not a.name.strip():
+            raise ValueError(f"mcp.agents entry has no name: {a.name!r}")
+        if not isinstance(a.key, str) or len(a.key) < 16:
+            raise ValueError(
+                f"mcp.agents key for {a.name!r} must be a string of at least 16 characters "
+                "(quote it in config.yaml; hollerback setup generates one)")
 
     return Config(
         daemon=DaemonConfig(

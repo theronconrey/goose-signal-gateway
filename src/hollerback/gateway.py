@@ -20,6 +20,8 @@ from .pairing import (
     PairingFileError,
     PairingStore,
 )
+from .agent_router import AgentRouter
+from .backends import AgentBackend
 from .signal_client import IncomingMessage, SignalClient
 from .trust import TrustPolicy
 
@@ -50,6 +52,8 @@ class Gateway:
         mcp_style_prompt: str | None = None,
         signal_cli_host: str = "127.0.0.1",
         signal_cli_port: int = 8080,
+        agent_backend: AgentBackend | None = None,
+        agent_busy: str = "queue",
     ):
         if mcp_enabled and not mcp_agents:
             raise ValueError(
@@ -87,6 +91,11 @@ class Gateway:
         self._signal_cli_host = signal_cli_host
         self._signal_cli_port = signal_cli_port
 
+        # optional: an agent answers trusted messages (M3); None leaves that to MCP clients
+        self._router = AgentRouter(agent_backend, self._send_agent_reply, agent_busy) \
+            if agent_backend is not None else None
+        self._agent_numbers: dict[str, str | None] = {}  # aci -> number, for the trust re-check
+
         self._tasks: set[asyncio.Task] = set()
         self._accepting = True
         self._intake_task: asyncio.Task | None = None
@@ -115,6 +124,10 @@ class Gateway:
             log.info("MCP server starting on port %d", self._mcp_port)
         else:
             log.warning("MCP server disabled: inbound messages are buffered but no agent can read them")
+
+        if self._router is not None:
+            await self._router.start()
+            log.info("Agent backend started; it answers trusted Signal messages")
 
         if self._home_conversation:
             try:
@@ -171,6 +184,9 @@ class Gateway:
         if self._tasks:
             log.info("Draining %d in-flight message(s)...", len(self._tasks))
             await asyncio.gather(*self._tasks, return_exceptions=True)
+
+        if self._router is not None:
+            await self._router.stop()  # running agent turns are cancelled, not awaited
 
         # after the drain and before the notice: agent sends already in
         # flight finish (up to the grace period) before Signal is closed
@@ -280,6 +296,10 @@ class Gateway:
                     log.info("Pairing code %s issued for %s", code, sender)
             else:
                 await self._buffer.append(aci, number, text, msg.timestamp)
+                if self._router is not None:
+                    # under the intake lock: turns queue in arrival order
+                    self._agent_numbers[aci] = number
+                    self._router.submit(aci, text)
 
         # reply to the account, not the number: numbers can be reassigned
         try:
@@ -290,6 +310,19 @@ class Gateway:
         except Exception as e:
             log.warning("Could not send %s to %s: %s",
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
+
+
+    async def _send_agent_reply(self, aci: str, text: str) -> None:
+        # the sender may have been revoked while the agent was working
+        try:
+            trusted = await asyncio.to_thread(self._trust.is_trusted, aci, self._agent_numbers.get(aci))
+        except (PairingFileError, OSError) as e:
+            log.error("Trust check failed for %s, not sending the agent reply: %s", aci, e)
+            return
+        if not trusted:
+            log.info("Not sending agent reply to %s: no longer trusted", aci)
+            return
+        await self._signal.send(aci, text)
 
 
 async def _await_quietly(task: asyncio.Task) -> None:

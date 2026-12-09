@@ -210,6 +210,14 @@ class SignalConfig:
 
 
 @dataclass
+class AgentConfig:
+    # what answers trusted Signal messages; "none" leaves that to MCP clients
+    backend: str = "none"
+    # a message arriving while its conversation's turn runs: "queue" or "cancel"
+    busy: str = "queue"
+
+
+@dataclass
 class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     access: AccessConfig = field(default_factory=AccessConfig)
@@ -217,6 +225,7 @@ class Config:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     signal: SignalConfig = field(default_factory=SignalConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
     home_conversation: str | None = None
 
 
@@ -251,6 +260,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     lo = raw.get("logging") or {}
     mc = raw.get("mcp") or {}
     sg = raw.get("signal") or {}
+    ag = raw.get("agent") or {}
 
     agents_raw = mc.get("agents", [])
     if agents_raw:
@@ -296,8 +306,21 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         signal=SignalConfig(
             style_prompt=sg.get("style_prompt"),
         ),
+        agent=_agent(ag),
         home_conversation=raw.get("home_conversation"),
     )
+
+
+def _agent(ag: dict) -> AgentConfig:
+    from .agent_router import BUSY_POLICIES
+    from .backends import BACKENDS
+    backend = ag.get("backend", "none")
+    busy = ag.get("busy", "queue")
+    if backend not in BACKENDS:
+        raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {backend!r}")
+    if busy not in BUSY_POLICIES:
+        raise ValueError(f"agent.busy must be one of {', '.join(BUSY_POLICIES)}, got {busy!r}")
+    return AgentConfig(backend=backend, busy=busy)
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -330,6 +353,10 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
         },
         "signal": {
             "style_prompt": config.signal.style_prompt,
+        },
+        "agent": {
+            "backend": config.agent.backend,
+            "busy": config.agent.busy,
         },
         "home_conversation": config.home_conversation,
     }

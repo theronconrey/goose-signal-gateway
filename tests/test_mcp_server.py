@@ -90,7 +90,7 @@ async def _contacts(mcp):
 def _pairing_trust(tmp_path, allowed=None, approved=()):
     store = PairingStore(tmp_path / "pairing.json")
     for number in approved:
-        store.approve(store.request_code(number))
+        store.approve(store.request_code(f"aci-{number}", number))
     return TrustPolicy("pairing", allowed_users=list(allowed or []), pairing=store)
 
 
@@ -120,7 +120,7 @@ async def test_contacts_allowlist_policy_is_config_only(tmp_path):
 
 async def test_contacts_open_policy_are_config_plus_inbound(tmp_path):
     buffer = MessageBuffer()
-    await buffer.append("+3333", "hi", 1)
+    await buffer.append("aci-+3333", "+3333", "hi", 1)
     mcp, _ = _server(TrustPolicy("open", allowed_users=["+1111"]), buffer=buffer)
     assert await _contacts(mcp) == [("+1111", "config"), ("+3333", "inbound")]
 
@@ -139,7 +139,7 @@ async def test_send_requires_pairing_allows_paired(tmp_path):
     mcp, signal = _server(trust)
     [result] = await _call(mcp, "send_signal_message", {"phone_number": "+2222", "message": "hello"})
     assert result["success"] is True
-    signal.send.assert_awaited_once_with("+2222", "hello")
+    signal.send.assert_awaited_once_with("aci-+2222", "hello")  # sent to the account, not the number
 
 
 async def test_send_requires_pairing_refused_after_revoke(tmp_path):
@@ -161,7 +161,7 @@ async def test_send_requires_pairing_refuses_gateway_itself(tmp_path):
 
 async def test_send_open_policy_needs_prior_inbound(tmp_path):
     buffer = MessageBuffer()
-    await buffer.append("+3333", "hi", 1)
+    await buffer.append("aci-+3333", "+3333", "hi", 1)
     mcp, signal = _server(TrustPolicy("open"), buffer=buffer)
     [ok] = await _call(mcp, "send_signal_message", {"phone_number": "+3333", "message": "hello"})
     [no] = await _call(mcp, "send_signal_message", {"phone_number": "+4444", "message": "hello"})
@@ -173,7 +173,7 @@ async def test_send_open_policy_needs_prior_inbound(tmp_path):
 async def test_get_messages_withholds_revoked_sender(tmp_path):
     trust = _pairing_trust(tmp_path, approved=["+2222"])
     buffer = MessageBuffer()
-    await buffer.append("+2222", "before revoke", 1)
+    await buffer.append("aci-+2222", "+2222", "before revoke", 1)
     mcp, _ = _server(trust, buffer=buffer)
     assert len(await _call(mcp, "get_messages")) == 1
     PairingStore(tmp_path / "pairing.json").revoke_approval("+2222")
@@ -187,9 +187,9 @@ async def test_inbound_contacts_expire_and_are_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(mb.time, "time", lambda: now[0])
     buffer = MessageBuffer(max_senders=3)
     for n in ("+3001", "+3002", "+3003", "+3004"):
-        await buffer.append(n, "hi", 1)
+        await buffer.append(f"aci-{n}", n, "hi", 1)
         now[0] += 1
-    assert await buffer.senders() == ["+3002", "+3003", "+3004"]  # oldest evicted
+    assert [n for _, n in await buffer.senders()] == ["+3002", "+3003", "+3004"]  # oldest evicted
     now[0] += mb.INBOUND_CONTACT_MAX_AGE_S
     assert await buffer.senders() == []  # older than 24h
     mcp, _ = _server(TrustPolicy("open"), buffer=buffer)

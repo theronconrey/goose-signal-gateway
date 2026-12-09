@@ -32,11 +32,12 @@ from .signal_lint import detect_structural_markdown
 
 
 _SEND_DESCRIPTION = """\
-Send a Signal message to a paired contact.
+Send a Signal message to a trusted contact.
 
 Only contacts returned by list_signal_contacts are valid recipients — call
-that tool first to get the correct phone number. Do not infer or guess
-numbers from config, identity, or any other source.
+that tool first and pass the contact's phone_number, or its aci if it has no
+phone number. Do not infer or guess numbers from config, identity, or any
+other source.
 
 Signal renders as plain text only. Do not use Markdown: no headings
 (# ...), no bullet lists (- ...), no code fences (```), no link syntax
@@ -55,12 +56,14 @@ class Identity(TypedDict):
 
 
 class Contact(TypedDict):
-    phone_number: str
+    phone_number: str | None  # None if the person hides their number
+    aci: str | None           # Signal account ID; None for config-only entries
     source: str  # "config" (access.allowed_users), "pairing", or "inbound" (open policy)
 
 
 class Message(TypedDict):
-    phone_number: str
+    phone_number: str | None
+    aci: str
     text: str
     timestamp: int
 
@@ -132,14 +135,25 @@ def build_mcp_server(
         token_verifier=token_verifier,
     )
 
-    async def _recipients() -> list[tuple[str, str]]:
-        """Evaluated per call, so pairing approvals and revokes apply live.
-        Runs in a thread: the pairing store takes a blocking file lock."""
+    async def _recipients() -> list[dict]:
+        """Trusted contacts as {number, aci, source}, evaluated per call so
+        pairing approvals and revokes apply live. Runs in a thread: the
+        pairing store takes a blocking file lock."""
         out = await asyncio.to_thread(trust.contacts)
         if trust.policy == "open":
-            known = {n for n, _ in out}
-            out += [(n, "inbound") for n in await message_buffer.senders() if n not in known]
-        return [(n, src) for n, src in out if n != signal_account]
+            known = {c["aci"] for c in out if c["aci"]} | {c["number"] for c in out if c["number"]}
+            for aci, number in await message_buffer.senders():
+                if aci not in known and (number is None or number not in known):
+                    out.append({"number": number, "aci": aci, "source": "inbound"})
+        return [c for c in out if c["number"] != signal_account]
+
+    def _resolve(contacts: list[dict], identifier: str) -> dict | None:
+        """Find the contact named by a phone number or ACI. When both a config
+        entry and a paired account share a number, prefer the paired account,
+        whose ACI pins the actual person."""
+        matches = [c for c in contacts if identifier in (c["number"], c["aci"])]
+        matches.sort(key=lambda c: c["aci"] is None)
+        return matches[0] if matches else None
 
     @mcp.tool()
     async def get_signal_identity() -> Identity:
@@ -161,12 +175,15 @@ def build_mcp_server(
 
         These are the only valid recipients for send_signal_message. Call this
         first to discover phone numbers — do not guess or infer them from other
-        sources. source is "config" (listed by the gateway owner), "pairing"
+        sources. Each contact has phone_number (None if hidden) and aci (the
+        Signal account ID; None for owner-listed numbers that have not paired).
+        source is "config" (listed by the gateway owner), "pairing"
         (approved via a pairing code) or, only under the open policy,
         "inbound" (messaged the gateway in the last 24 hours). The gateway owner
         appears here once listed or paired.
         """
-        return [{"phone_number": n, "source": src} for n, src in await _recipients()]
+        return [{"phone_number": c["number"], "aci": c["aci"], "source": c["source"]}
+                for c in await _recipients()]
 
     @mcp.tool()
     async def get_messages(phone_number: str | None = None, since: int = 0) -> list[Message]:
@@ -175,15 +192,17 @@ def build_mcp_server(
 
         Only messages from people who are trusted right now are returned; if a
         contact's access is revoked, their buffered messages are withheld.
-        phone_number: optional filter — only return messages from this number.
+        phone_number: optional filter — a phone number or aci from list_signal_contacts.
         since: optional Unix timestamp (ms) — only return messages newer than this.
-        Returns list of {"phone_number": str, "text": str, "timestamp": int}.
+        Returns list of {"phone_number": str | None, "aci": str, "text": str, "timestamp": int}.
         """
         msgs = await message_buffer.get(phone_number=phone_number, since=since)
         if trust.policy == "open":
             return msgs
-        trusted = {n for n, _ in await _recipients()}
-        return [m for m in msgs if m["phone_number"] in trusted]
+        contacts = await _recipients()
+        acis = {c["aci"] for c in contacts if c["aci"]}
+        config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
+        return [m for m in msgs if m["aci"] in acis or m["phone_number"] in config_numbers]
 
     send_description = _SEND_DESCRIPTION
     if style_prompt:
@@ -196,7 +215,8 @@ def build_mcp_server(
             log.info("MCP send_signal_message rejected: %s", lint_error)
             return {"success": False, "error": lint_error}
 
-        if phone_number not in {n for n, _ in await _recipients()}:
+        contact = _resolve(await _recipients(), phone_number)
+        if contact is None:
             log.info("MCP send_signal_message refused: %s is not a trusted contact", phone_number)
             return {
                 "success": False,
@@ -205,9 +225,11 @@ def build_mcp_server(
                     "Use list_signal_contacts to see valid recipients."
                 ),
             }
+        # send to the account when known: a number may since belong to someone else
+        target = contact["aci"] or contact["number"]
         try:
-            await signal_client.send(phone_number, message)
-            log.info("MCP → Signal %s: %r", phone_number, message[:80])
+            await signal_client.send(target, message)
+            log.info("MCP → Signal %s: %r", contact["number"] or target, message[:80])
             return {"success": True}
         except Exception as e:
             log.error("MCP send_signal_message failed: %s", e)

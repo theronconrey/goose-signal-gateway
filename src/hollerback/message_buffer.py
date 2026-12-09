@@ -8,40 +8,47 @@ INBOUND_CONTACT_MAX_AGE_S = 24 * 3600
 
 
 class MessageBuffer:
-    """In-memory inbound messages, per sender. Bounded in both directions:
-    500 messages per sender and 1000 senders (least recently active evicted)."""
+    """In-memory inbound messages, keyed by sender ACI. Bounded in both
+    directions: 500 messages per sender and 1000 senders (least recently
+    active evicted)."""
 
     def __init__(self, max_senders: int = _MAX_SENDERS):
         self._lock = asyncio.Lock()
         self._store: dict[str, deque[dict]] = {}
-        self._last_seen: dict[str, float] = {}  # sender -> time.time() of last append
+        self._last_seen: dict[str, float] = {}   # aci -> time.time() of last append
+        self._numbers: dict[str, str | None] = {}  # aci -> last number seen
         self._max_senders = max_senders
 
-    async def append(self, phone_number: str, text: str, timestamp: int) -> None:
+    async def append(self, aci: str, number: str | None, text: str, timestamp: int) -> None:
         async with self._lock:
-            if phone_number not in self._store:
+            if aci not in self._store:
                 if len(self._store) >= self._max_senders:
                     oldest = min(self._last_seen, key=self._last_seen.get)
-                    del self._store[oldest]
-                    del self._last_seen[oldest]
-                self._store[phone_number] = deque(maxlen=_MAX_PER_CONTACT)
-            self._store[phone_number].append(
-                {"phone_number": phone_number, "text": text, "timestamp": timestamp}
+                    for d in (self._store, self._last_seen, self._numbers):
+                        d.pop(oldest, None)
+                self._store[aci] = deque(maxlen=_MAX_PER_CONTACT)
+            self._store[aci].append(
+                {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp}
             )
-            self._last_seen[phone_number] = time.time()
+            self._last_seen[aci] = time.time()
+            self._numbers[aci] = number
 
-    async def senders(self, max_age_s: float = INBOUND_CONTACT_MAX_AGE_S) -> list[str]:
-        """Senders who have messaged within max_age_s."""
+    async def senders(self, max_age_s: float = INBOUND_CONTACT_MAX_AGE_S) -> list[tuple[str, str | None]]:
+        """(aci, number) of senders who messaged within max_age_s."""
         cutoff = time.time() - max_age_s
         async with self._lock:
-            return sorted(n for n, t in self._last_seen.items() if t >= cutoff and self._store.get(n))
+            return sorted(
+                ((a, self._numbers.get(a)) for a, t in self._last_seen.items()
+                 if t >= cutoff and self._store.get(a)),
+                key=lambda p: (p[1] or "", p[0]),
+            )
 
     async def get(self, phone_number: str | None = None, since: int = 0) -> list[dict]:
+        """phone_number filters by sender; it may be a phone number or an ACI."""
         async with self._lock:
+            msgs = [m for q in self._store.values() for m in q]
             if phone_number is not None:
-                msgs = list(self._store.get(phone_number, []))
-            else:
-                msgs = [m for q in self._store.values() for m in q]
+                msgs = [m for m in msgs if phone_number in (m["phone_number"], m["aci"])]
             if since:
                 msgs = [m for m in msgs if m["timestamp"] > since]
-            return msgs
+            return sorted(msgs, key=lambda m: m["timestamp"])

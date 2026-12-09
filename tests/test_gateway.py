@@ -10,6 +10,11 @@ from hollerback.gateway import Gateway
 from hollerback.signal_client import IncomingMessage
 
 
+def aci(number):
+    """Deterministic fake Signal ACI for a test phone number."""
+    return f"aci-{number.lstrip('+')}"
+
+
 def build_gateway(tmp_path, dm_policy="open", **kwargs) -> Gateway:
     return Gateway(
         signal_account="+10000000000",
@@ -36,7 +41,11 @@ async def drive(gw, signal, msgs):
 
 
 def msg(sender, text, ts=1234):
-    return IncomingMessage(sender=sender, text=text, timestamp=ts)
+    return IncomingMessage(sender_aci=aci(sender), sender_number=sender, text=text, timestamp=ts)
+
+
+def pair(gw, number):
+    gw._pairing.approve(gw._pairing.request_code(aci(number), number))
 
 
 async def test_trusted_message_buffered_and_acknowledged(tmp_path):
@@ -44,7 +53,7 @@ async def test_trusted_message_buffered_and_acknowledged(tmp_path):
     signal = mock_signal()
     await drive(gw, signal, [msg("+1111", "hello", ts=7)])
     assert [(m["phone_number"], m["text"]) for m in await gw._buffer.get()] == [("+1111", "hello")]
-    signal.send_read_receipt.assert_awaited_once_with("+1111", [7])
+    signal.send_read_receipt.assert_awaited_once_with(aci("+1111"), [7])  # to the account
     signal.send.assert_not_called()  # no auto-reply: agents answer via MCP
 
 
@@ -79,7 +88,7 @@ async def test_no_network_call_while_intake_lock_held(tmp_path):
 
     signal.send = AsyncMock(side_effect=check_unlocked)
     signal.send_read_receipt = AsyncMock(side_effect=check_unlocked)
-    gw._pairing.approve(gw._pairing.request_code("+1111"))
+    pair(gw, "+1111")
     await drive(gw, signal, [msg("+1111", "hi", ts=1), msg("+9999", "who?", ts=2)])
     assert signal.send.await_count == 1 and signal.send_read_receipt.await_count == 1
 
@@ -156,9 +165,20 @@ async def test_messages_from_one_sender_buffered_in_arrival_order(tmp_path):
     # G1.2 review F6: trust check in a worker thread must not reorder intake
     # paired (not config-listed) so every trust check hits the locked file
     gw = build_gateway(tmp_path, dm_policy="pairing")
-    gw._pairing.approve(gw._pairing.request_code("+1111"))
+    pair(gw, "+1111")
     signal = mock_signal()
     await drive(gw, signal, [])
     tasks = [asyncio.create_task(gw._handle(msg("+1111", f"m{i}", ts=i + 1))) for i in range(200)]
     await asyncio.gather(*tasks)
     assert [m["text"] for m in await gw._buffer.get()] == [f"m{i}" for i in range(200)]
+
+
+async def test_start_logs_pairing_approvals_with_aci(tmp_path, caplog):
+    # regression: the startup log joined list_approved() as strings
+    import logging
+    gw = build_gateway(tmp_path, dm_policy="pairing")
+    pair(gw, "+1111")
+    gw._run_loop = AsyncMock()
+    with caplog.at_level(logging.INFO, logger="hollerback.gateway"):
+        await gw.start()
+    assert any("+1111" in r.getMessage() for r in caplog.records)

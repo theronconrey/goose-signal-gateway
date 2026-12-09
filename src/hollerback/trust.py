@@ -1,8 +1,9 @@
 """
 Who may reach the gateway: one decision for every access.dm_policy.
 
-    pairing    access.allowed_users, plus senders an operator approved via a
-               one-time pairing code (stored in pairing.json)
+    pairing    access.allowed_users (by number), plus accounts an operator
+               approved via a one-time pairing code (by Signal ACI, in
+               pairing.json)
     allowlist  only access.allowed_users; everyone else is dropped silently
     open       everyone (an agent with tools is then reachable by anyone)
 
@@ -42,22 +43,32 @@ class TrustPolicy:
                 log.info("Removed %d pairing approval(s) duplicated in access.allowed_users "
                          "(trusted via config instead): %s", len(removed), ", ".join(removed))
 
-    def contacts(self) -> list[tuple[str, str]]:
-        """Trusted people an agent may message, as (number, source) pairs with
-        source "config" or "pairing". Under open, this is only the config
-        allowlist; callers add senders who have written in."""
-        out = [(n, "config") for n in sorted(self._allowed)]
+    def contacts(self) -> list[dict]:
+        """Trusted people an agent may message: dicts with number, aci and
+        source ("config" or "pairing"). Config entries are numbers only; a
+        pairing entry has its ACI (None for a 0.1.x approval not yet rekeyed).
+        Under open, callers add senders who have written in."""
+        out = [{"number": n, "aci": None, "source": "config"} for n in sorted(self._allowed)]
         if self.pairing is not None:
-            out += [(n, "pairing") for n in self.pairing.list_approved() if n not in self._allowed]
+            for aci, number in self.pairing.list_approved():
+                if aci is None and number in self._allowed:
+                    continue
+                out.append({"number": number, "aci": aci, "source": "pairing"})
         return out
 
     @property
     def allowed_users(self) -> frozenset[str]:
         return self._allowed
 
-    def is_trusted(self, sender: str) -> bool:
+    def is_trusted(self, aci: str, number: str | None = None) -> bool:
+        """aci is the sender's stable Signal account ID; number is whatever
+        phone number the envelope carried (None if hidden). Pairing trust is
+        keyed on the ACI. The config allowlist can only name numbers, so it
+        matches the number: if a listed number is reassigned, update config."""
         if self.policy == "open":
             return True
         if self.policy == "allowlist":
-            return sender in self._allowed
-        return sender in self._allowed or self.pairing.is_approved(sender)
+            return number is not None and number in self._allowed
+        if number is not None and number in self._allowed:
+            return True
+        return self.pairing.is_approved(aci, number)

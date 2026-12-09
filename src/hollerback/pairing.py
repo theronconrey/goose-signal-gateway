@@ -25,9 +25,11 @@ log = logging.getLogger(__name__)
 @dataclass
 class PendingCode:
     code: str
-    source: str       # E.164 phone number
+    source: str       # sender ACI (0.1.x files: an E.164 number)
     issued_at: float  # time.time()
     expires_at: float
+    number: str | None = None  # number shown when the code was issued, if shared
+    legacy: bool = False       # loaded from a 0.1.x file: source is a number, not an ACI
 
 
 class PairingFileError(RuntimeError):
@@ -57,7 +59,11 @@ class PairingStore:
         self._lock_path = path.with_name(path.name + ".lock")
         self._ttl = code_ttl.total_seconds()
         self._max_pending = max_pending
-        self._approved: set[str] = set()
+        # ACI -> last seen number (None if hidden). Identity is the ACI.
+        self._approved: dict[str, str | None] = {}
+        # 0.1.x approvals, keyed by phone number only. Each is rekeyed to the
+        # sender's ACI on their first message, then removed from this set.
+        self._legacy_numbers: set[str] = set()
         self._pending: dict[str, PendingCode] = {}  # code → PendingCode
         self._disk_sig: tuple | None = None
         self._unreadable = False
@@ -66,28 +72,45 @@ class PairingStore:
 
     # ── public API ────────────────────────────────────────────────────────────
 
-    def is_approved(self, source: str) -> bool:
+    def is_approved(self, aci: str, number: str | None = None) -> bool:
+        """True if this account was approved. A 0.1.x number-only approval is
+        rekeyed to the first ACI that presents that number; after that, the
+        number alone never grants trust (numbers get reassigned)."""
         with self._locked():
             self._refresh()
             self._expire()
-            return source in self._approved
+            if aci in self._approved:
+                if number and self._approved[aci] != number:
+                    self._approved[aci] = number  # same person, new or newly shared number
+                    self._flush()
+                return True
+            if number and number in self._legacy_numbers:
+                self._legacy_numbers.discard(number)
+                self._approved[aci] = number
+                self._flush()
+                log.info("Pairing approval for %s rekeyed to account %s", number, aci)
+                return True
+            return False
 
-    def list_approved(self) -> list[str]:
+    def list_approved(self) -> list[tuple[str | None, str | None]]:
+        """(aci, number) pairs; legacy entries have aci None until rekeyed."""
         with self._locked():
             self._refresh()
-            return sorted(self._approved)
+            out = [(aci, num) for aci, num in self._approved.items()]
+            out += [(None, num) for num in self._legacy_numbers]
+            return sorted(out, key=lambda p: (p[1] or "", p[0] or ""))
 
-    def request_code(self, source: str) -> str | None:
+    def request_code(self, aci: str, number: str | None = None) -> str | None:
         """
-        Issue a new pairing code for source.
+        Issue a new pairing code for this account.
 
-        Returns the code, or None if source already has a pending code
+        Returns the code, or None if the account already has a pending code
         (caller should send the "already issued" reply).
         """
         with self._locked():
             self._refresh()
             self._expire()
-            existing = self._pending_for(source)
+            existing = self._pending_for(aci)
             if existing:
                 return None
 
@@ -100,17 +123,18 @@ class PairingStore:
             now = time.time()
             self._pending[code] = PendingCode(
                 code=code,
-                source=source,
+                source=aci,
                 issued_at=now,
                 expires_at=now + self._ttl,
+                number=number,
             )
             self._flush()
             return code
 
     def approve(self, code: str) -> str | None:
         """
-        Approve the sender associated with code. Returns the source, or None if
-        the code is unknown or expired.
+        Approve the account that requested code. Returns a display name for it
+        (number if known, else ACI), or None if the code is unknown or expired.
         """
         with self._locked():
             self._refresh()
@@ -118,9 +142,13 @@ class PairingStore:
             pending = self._pending.pop(code.upper(), None)
             if pending is None:
                 return None
-            self._approved.add(pending.source)
+            if pending.legacy:
+                # a pending code from a 0.1.x file: number-only, rekeyed on contact
+                self._legacy_numbers.add(pending.source)
+            else:
+                self._approved[pending.source] = pending.number
             self._flush()
-            return pending.source
+            return pending.number or pending.source
 
     def list_pending(self) -> list[PendingCode]:
         with self._locked():
@@ -139,12 +167,16 @@ class PairingStore:
                 return True
             return False
 
-    def revoke_approval(self, source: str) -> bool:
-        """Remove an approved sender. Returns True if they were approved."""
+    def revoke_approval(self, identifier: str) -> bool:
+        """Remove approvals matching an ACI or a phone number. True if any."""
         with self._locked():
             self._refresh()
-            if source in self._approved:
-                self._approved.discard(source)
+            acis = [a for a, n in self._approved.items() if identifier in (a, n)]
+            for a in acis:
+                del self._approved[a]
+            legacy = identifier in self._legacy_numbers
+            self._legacy_numbers.discard(identifier)
+            if acis or legacy:
                 self._flush()
                 return True
             return False
@@ -153,14 +185,15 @@ class PairingStore:
         """Remove approvals for these numbers; returns the ones removed.
 
         Used for numbers trusted through access.allowed_users: 0.1.x copied
-        them into pairing.json, and a duplicate here would keep a number
-        trusted after it is removed from config. Writes only if something
-        changed."""
+        them into pairing.json as number-only entries, and a duplicate here
+        would keep a number trusted after it is removed from config. Only
+        number-only (legacy) entries are dropped; ACI-keyed approvals are real
+        pairings. Writes only if something changed."""
         with self._locked():
             self._refresh()
-            removed = sorted(self._approved & set(numbers))
+            removed = sorted(self._legacy_numbers & set(numbers))
             if removed:
-                self._approved -= set(removed)
+                self._legacy_numbers -= set(removed)
                 self._flush()
             return removed
 
@@ -214,18 +247,26 @@ class PairingStore:
         last good state in memory and blocks writes until it is fixed."""
         sig = self._signature()
         if sig is None:
-            self._approved, self._pending = set(), {}
+            self._approved, self._legacy_numbers, self._pending = {}, set(), {}
             self._disk_sig, self._unreadable = None, False
             return
         try:
             with open(self._path) as f:
                 data = json.load(f)
-            approved = set(data.get("approved", []))
+            approved: dict[str, str | None] = {}
+            legacy: set[str] = set()
+            for entry in data.get("approved", []):
+                if isinstance(entry, str):          # 0.1.x: number only
+                    legacy.add(entry)
+                else:
+                    approved[entry["aci"]] = entry.get("number")
             pending = {}
             for p in data.get("pending", []):
                 pc = PendingCode(**p)
+                if "number" not in p:  # 0.1.x entry: source is a phone number
+                    pc.legacy = True
                 pending[pc.code] = pc
-        except (OSError, ValueError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:
             if initial:
                 raise PairingFileError(f"cannot parse {self._path}: {e}") from e
             if not self._unreadable:
@@ -233,7 +274,7 @@ class PairingStore:
                           self._path, e)
             self._unreadable = True
             return
-        self._approved, self._pending = approved, pending
+        self._approved, self._legacy_numbers, self._pending = approved, legacy, pending
         self._disk_sig, self._unreadable = sig, False
 
     def _flush(self) -> None:
@@ -241,7 +282,8 @@ class PairingStore:
             raise PairingFileError(f"{self._path} is unreadable; refusing to overwrite it")
         self._path.parent.mkdir(parents=True, exist_ok=True)
         data = {
-            "approved": sorted(self._approved),
+            "approved": sorted(self._legacy_numbers)
+            + [{"aci": a, "number": n} for a, n in sorted(self._approved.items())],
             "pending": [asdict(p) for p in self._pending.values()],
         }
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".pairing_")

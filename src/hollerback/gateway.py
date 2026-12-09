@@ -87,7 +87,7 @@ class Gateway:
             approved = self._pairing.list_approved()
             log.info("dm_policy=pairing: %d config allowlisted, %d approved via pairing%s",
                      len(self._trust.allowed_users), len(approved),
-                     f" ({', '.join(approved)})" if approved else "")
+                     f" ({', '.join(n or a for a, n in approved)})" if approved else "")
         else:
             log.info("dm_policy=%s", self._trust.policy)
 
@@ -163,7 +163,8 @@ class Gateway:
     # ── per-message dispatch ──────────────────────────────────────────────────
 
     async def _handle(self, msg: IncomingMessage):
-        sender = msg.sender
+        # identity is the ACI; the number is for display and allowlist matching
+        aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
         text = msg.text.strip()
 
         # Intake (trust, dedup, pairing, buffer) runs one message at a time in
@@ -172,14 +173,14 @@ class Gateway:
             # Trust first: nothing below (dedup cache, buffer, receipts, MCP
             # agents) may be touched by an untrusted sender. The pairing store
             # takes a blocking file lock; keep it off the loop.
-            trusted = await asyncio.to_thread(self._trust.is_trusted, sender)
+            trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
             if not trusted and self._pairing is None:
                 log.info("Dropping message from %s: not allowed by dm_policy %r",
                          sender, self._trust.policy)
                 return
 
             dedup = self._dedup if trusted else self._untrusted_dedup
-            if await dedup.seen(msg.timestamp, text, sender):
+            if await dedup.seen(msg.timestamp, text, aci):
                 log.debug("Dropping duplicate from %s ts=%d", sender, msg.timestamp)
                 return
 
@@ -187,7 +188,7 @@ class Gateway:
 
             pairing_reply = None
             if not trusted:
-                code = await asyncio.to_thread(self._pairing.request_code, sender)
+                code = await asyncio.to_thread(self._pairing.request_code, aci, number)
                 if code is None:
                     pairing_reply = ALREADY_PENDING_MESSAGE
                 else:
@@ -195,10 +196,11 @@ class Gateway:
                         code=code, ttl_minutes=self._pairing.ttl_minutes)
                     log.info("Pairing code %s issued for %s", code, sender)
             else:
-                await self._buffer.append(sender, text, msg.timestamp)
+                await self._buffer.append(aci, number, text, msg.timestamp)
 
+        # reply to the account, not the number: numbers can be reassigned
         if pairing_reply is not None:
-            await self._signal.send(sender, pairing_reply)
+            await self._signal.send(aci, pairing_reply)
             return
 
-        await self._signal.send_read_receipt(sender, [msg.timestamp])
+        await self._signal.send_read_receipt(aci, [msg.timestamp])

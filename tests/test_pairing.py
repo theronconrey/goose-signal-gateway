@@ -176,3 +176,63 @@ def test_cli_revoke_waits_for_gateway_critical_section(tmp_path):
     assert done.is_set()
     assert not gateway_store.is_approved("+1111")
     assert json.loads(path.read_text())["approved"] == []
+
+
+# ── G1.5: ACI identity ───────────────────────────────────────────────────────
+
+ACI_A = "11111111-1111-4111-8111-111111111111"
+ACI_B = "22222222-2222-4222-8222-222222222222"
+
+
+def test_migrate_number_to_aci_on_first_contact(tmp_path, caplog):
+    import logging
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": ["+15550001111"], "pending": []}))  # 0.1.x format
+    s = PairingStore(path)
+    with caplog.at_level(logging.INFO, logger="hollerback.pairing"):
+        assert s.is_approved(ACI_A, "+15550001111")
+    assert any("rekeyed" in r.getMessage() for r in caplog.records)
+    data = json.loads(path.read_text())
+    assert data["approved"] == [{"aci": ACI_A, "number": "+15550001111"}]
+    # persisted: a fresh store trusts the ACI without the number
+    assert PairingStore(path).is_approved(ACI_A, None)
+
+
+def test_migrate_number_to_aci_happens_once(tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": ["+15550001111"], "pending": []}))
+    s = PairingStore(path)
+    assert s.is_approved(ACI_A, "+15550001111")
+    # a different account presenting the same number later is not trusted
+    assert not s.is_approved(ACI_B, "+15550001111")
+
+
+def test_number_reassigned_is_not_paired(tmp_path):
+    s = PairingStore(tmp_path / "p.json")
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    assert not s.is_approved(ACI_B, "+15550001111")
+
+
+def test_number_reassigned_cannot_use_pending_code(tmp_path):
+    s = PairingStore(tmp_path / "p.json")
+    code = s.request_code(ACI_A, "+15550001111")
+    assert s.request_code(ACI_B, "+15550001111") is not None  # separate pending entry
+    s.approve(code)
+    assert s.is_approved(ACI_A, None) and not s.is_approved(ACI_B, None)
+
+
+def test_approval_tracks_number_change(tmp_path):
+    path = tmp_path / "p.json"
+    s = PairingStore(path)
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    assert s.is_approved(ACI_A, "+15550002222")
+    assert json.loads(path.read_text())["approved"] == [{"aci": ACI_A, "number": "+15550002222"}]
+
+
+def test_revoke_by_number_or_aci(tmp_path):
+    s = PairingStore(tmp_path / "p.json")
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    s.approve(s.request_code(ACI_B, None))
+    assert s.revoke_approval("+15550001111")
+    assert s.revoke_approval(ACI_B)
+    assert s.list_approved() == []

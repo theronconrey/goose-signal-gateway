@@ -28,9 +28,40 @@ def signal_cli_url(host: str, port: int, path: str) -> str:
 
 @dataclass
 class IncomingMessage:
-    sender: str       # phone number e.g. "+16125551234"
+    """One inbound text message.
+
+    sender_aci is the sender's Signal account identifier (envelope sourceUuid).
+    It never changes, so it is the identity used for trust. sender_number is
+    informational: senders can hide it, and numbers get reassigned.
+    """
+    sender_aci: str
+    sender_number: str | None
     text: str
     timestamp: int
+
+    @property
+    def sender(self) -> str:
+        """Human-readable sender: the number if shared, else the ACI."""
+        return self.sender_number or self.sender_aci
+
+
+def parse_envelope(env: dict, own_account: str) -> IncomingMessage | None:
+    """Turn a signal-cli receive envelope into an IncomingMessage, or None if it
+    is not a text message from someone else. Envelopes without sourceUuid are
+    rejected: without a stable identity there is nothing safe to trust."""
+    text = (env.get("dataMessage") or {}).get("message") or ""
+    if not text:
+        return None
+    number = env.get("sourceNumber") or None
+    if number is not None and number == own_account:
+        return None
+    aci = env.get("sourceUuid") or ""
+    if not aci:
+        log.warning("Dropping message without sourceUuid (number %s): cannot identify sender",
+                    number or "hidden")
+        return None
+    return IncomingMessage(sender_aci=aci, sender_number=number, text=text,
+                           timestamp=env.get("timestamp", 0))
 
 
 class SignalClient:
@@ -168,14 +199,9 @@ class SignalClient:
                         event_type = None
                         continue
 
-                    env = payload.get("envelope", {})
-                    data_msg = env.get("dataMessage", {})
-                    text = data_msg.get("message", "")
-                    sender = env.get("sourceNumber") or env.get("source", "")
-                    ts = env.get("timestamp", 0)
-
-                    if text and sender and sender != self._account:
-                        yield IncomingMessage(sender=sender, text=text, timestamp=ts)
+                    msg = parse_envelope(payload.get("envelope") or {}, self._account)
+                    if msg is not None:
+                        yield msg
 
                     event_type = None
                 elif line == "":

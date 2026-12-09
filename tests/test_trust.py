@@ -14,38 +14,38 @@ def store(tmp_path) -> PairingStore:
 
 def test_open_trusts_everyone():
     t = TrustPolicy("open")
-    assert t.is_trusted("+15550000001")
+    assert t.is_trusted("aci-x", "+15550000001")
     assert t.pairing is None
 
 
 def test_allowlist_trusts_only_listed():
     t = TrustPolicy("allowlist", allowed_users=["+15550000001"])
-    assert t.is_trusted("+15550000001")
-    assert not t.is_trusted("+15550000002")
+    assert t.is_trusted("aci-1", "+15550000001")
+    assert not t.is_trusted("aci-2", "+15550000002")
+    assert not t.is_trusted("aci-1", None)  # hidden number can't match an allowlist
     assert t.pairing is None
 
 
 def test_allowlist_empty_trusts_nobody():
     t = TrustPolicy("allowlist", allowed_users=[])
-    assert not t.is_trusted("+15550000001")
+    assert not t.is_trusted("aci-1", "+15550000001")
 
 
 def test_allowlist_ignores_pairing_approvals(tmp_path):
     # an approved pairing must not widen an allowlist
     s = store(tmp_path)
-    code = s.request_code("+15550000002")
-    s.approve(code)
+    s.approve(s.request_code("aci-2", "+15550000002"))
     t = TrustPolicy("allowlist", allowed_users=["+15550000001"], pairing=s)
-    assert not t.is_trusted("+15550000002")
+    assert not t.is_trusted("aci-2", "+15550000002")
 
 
 def test_pairing_delegates_to_store(tmp_path):
     s = store(tmp_path)
     t = TrustPolicy("pairing", allowed_users=["+15550000001"], pairing=s)
-    assert t.is_trusted("+15550000001")
-    assert not t.is_trusted("+15550000002")
-    s.approve(s.request_code("+15550000002"))
-    assert t.is_trusted("+15550000002")
+    assert t.is_trusted("aci-1", "+15550000001")
+    assert not t.is_trusted("aci-2", "+15550000002")
+    s.approve(s.request_code("aci-2", "+15550000002"))
+    assert t.is_trusted("aci-2", "+15550000002")
     assert t.pairing is s
 
 
@@ -78,8 +78,8 @@ def test_config_defaults_to_pairing(tmp_path):
 def test_pairing_trusts_config_allowlist_without_persisting_it(tmp_path):
     s = store(tmp_path)
     t = TrustPolicy("pairing", allowed_users=["+15550000001"], pairing=s)
-    assert t.is_trusted("+15550000001")
-    s.request_code("+15550000002")  # writes pairing.json
+    assert t.is_trusted("aci-1", "+15550000001")
+    s.request_code("aci-2", "+15550000002")  # writes pairing.json
     import json
     assert json.loads((tmp_path / "pairing.json").read_text())["approved"] == []
 
@@ -87,9 +87,9 @@ def test_pairing_trusts_config_allowlist_without_persisting_it(tmp_path):
 def test_removing_from_allowlist_removes_trust(tmp_path):
     s = store(tmp_path)
     TrustPolicy("pairing", allowed_users=["+15550000001"], pairing=s)
-    s.request_code("+15550000002")
+    s.request_code("aci-2", "+15550000002")
     later = TrustPolicy("pairing", allowed_users=[], pairing=store(tmp_path))
-    assert not later.is_trusted("+15550000001")
+    assert not later.is_trusted("aci-1", "+15550000001")
 
 
 def _load_access(tmp_path, access):
@@ -127,10 +127,10 @@ def test_old_seeded_approvals_dropped_when_still_in_config(tmp_path):
     path = tmp_path / "pairing.json"
     path.write_text(json.dumps({"approved": ["+15550000001", "+15550000002"], "pending": []}))
     t = TrustPolicy("pairing", allowed_users=["+15550000001"], pairing=PairingStore(path))
-    assert t.is_trusted("+15550000001")  # still trusted, via config
+    assert t.is_trusted("aci-1", "+15550000001")  # still trusted, via config
     assert json.loads(path.read_text())["approved"] == ["+15550000002"]  # real pairing kept
     later = TrustPolicy("pairing", allowed_users=[], pairing=PairingStore(path))
-    assert not later.is_trusted("+15550000001")  # removed from config -> no access
+    assert not later.is_trusted("aci-1", "+15550000001")  # removed from config -> no access
 
 
 def test_no_write_when_nothing_duplicated(tmp_path):

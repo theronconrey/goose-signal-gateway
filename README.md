@@ -211,6 +211,8 @@ hollerback pairing revoke +16125551234       # remove approved sender
 
 Codes are 6 characters from an unambiguous alphabet (no 0/O/1/I/L/-/_), TTL 60 minutes. Once approved, the sender can converse with the agent and the agent can message them back via MCP.
 
+Pairing approvals are tied to the person's Signal account (ACI), not their phone number: if a number is later reassigned to someone else, the new holder is not trusted, and replies go to the account rather than the number. Numbers in `access.allowed_users` can only be matched by number, so remove a number from config if it changes hands.
+
 Numbers in `access.allowed_users` are trusted straight from config and are not written to `pairing.json`, so removing a number from config removes its access. A running gateway picks up `pairing approve` / `revoke` immediately.
 
 **Upgrading from 0.1.x:** older versions copied `access.allowed_users` into `pairing.json`. At startup hollerback removes approvals for numbers that are still in `allowed_users` (they stay trusted through config). Copies of numbers you already removed from config can't be told apart from real pairings, so run `hollerback pairing list` (or `hollerback doctor`) and `hollerback pairing revoke <number>` for any approval you don't expect, especially numbers you've since removed from config.

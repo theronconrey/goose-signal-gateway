@@ -326,8 +326,9 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
         try:
             from .pairing import PairingStore
             approved = PairingStore(cfg.pairing.storage).list_approved()
+            shown = [number or aci for aci, number in approved]
             check("pairing approvals", True,
-                  (", ".join(approved) + " — run `hollerback pairing revoke <number>` for any you don't expect")
+                  (", ".join(shown) + " — run `hollerback pairing revoke <number or ACI>` for any you don't expect")
                   if approved else "none")
         except Exception as e:
             check("pairing approvals", False, f"cannot read {cfg.pairing.storage}: {e}")
@@ -386,9 +387,11 @@ def pairing_list(ctx):
     store = _pairing_store(cfg)
     approved = store.list_approved()
     if approved:
-        table = Table("Approved via pairing", "Also in access.allowed_users")
-        for number in approved:
-            table.add_row(number, "yes" if number in cfg.access.allowed_users else "")
+        table = Table("Approved via pairing", "Signal account (ACI)", "Also in access.allowed_users")
+        for aci, number in approved:
+            table.add_row(number or "(hidden)",
+                          aci or "(not yet seen: rekeyed on next message)",
+                          "yes" if number in cfg.access.allowed_users else "")
         console.print(table)
     else:
         console.print("[dim]No pairing approvals.[/dim]")
@@ -397,10 +400,11 @@ def pairing_list(ctx):
         console.print("[dim]No pending codes.[/dim]")
         return
     import datetime
-    table = Table("Code", "Source", "Expires")
+    table = Table("Code", "Number", "Signal account (ACI)", "Expires")
     for p in pending:
         exp = datetime.datetime.fromtimestamp(p.expires_at).strftime("%H:%M:%S")
-        table.add_row(p.code, p.source, exp)
+        number = p.source if p.legacy else (p.number or "(hidden)")
+        table.add_row(p.code, number, "" if p.legacy else p.source, exp)
     console.print(table)
 
 
@@ -437,7 +441,7 @@ def pairing_deny(ctx, code):
 @click.argument("source")
 @click.pass_context
 def pairing_revoke(ctx, source):
-    """Revoke an approved sender."""
+    """Revoke an approved sender, by phone number or Signal ACI."""
     cfg = _load_or_exit(ctx.obj["config_path"])
     store = _pairing_store(cfg)
     in_config = source in cfg.access.allowed_users

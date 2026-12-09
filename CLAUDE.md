@@ -35,7 +35,7 @@ message is buffered, acknowledged, or shown to an agent.
 - `allowlist`: only `access.allowed_users`; everyone else is dropped silently.
 - `open`: everyone.
 
-`access.allowed_users` must be quoted E.164 strings; config loading rejects anything else. Those numbers are trusted straight from config and never written to `pairing.json`. 0.1.x `pairing.json` approvals were number-only; they load as legacy entries and are rekeyed to the sender's ACI on their first message (see `pairing.py`).
+`access.allowed_users` must be quoted E.164 strings; config loading rejects anything else. Those numbers are trusted straight from config and never written to `pairing.json`. 0.1.x `pairing.json` approvals are plain strings: UUID-shaped ones (senders who hid their number) load as ACI approvals; the rest load as number-only legacy entries, rekeyed to the sender's ACI on their first message (see `PairingStore._load` in `pairing.py`).
 
 ## MCP auth
 

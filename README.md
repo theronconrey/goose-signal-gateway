@@ -50,22 +50,21 @@ One phone, two use cases. They share the trust policy, the contact pool, and the
 
 ## Which clients work for which use case
 
-Every MCP client gets the same tools, so the table has one column.
-
 | | Claude CLI / Claude Desktop / Cursor / Goose Desktop / other MCP |
 |--|:-:|
 | **Use case 1 - people message the phone** | |
 | &nbsp;&nbsp;Read buffered inbound messages | ✅ |
 | &nbsp;&nbsp;Reply to the sender | ✅ |
-| &nbsp;&nbsp;Read receipts to the sender | ✅ |
-| &nbsp;&nbsp;Unattended auto-reply by hollerback | ❌ |
+| &nbsp;&nbsp;Unattended auto-reply | ❌ |
 | **Use case 2 - you use the phone** | |
 | &nbsp;&nbsp;Agent sends Signal messages | ✅ |
 | &nbsp;&nbsp;List trusted contacts | ✅ |
 | &nbsp;&nbsp;Identify the gateway and check the Signal connection | ✅ |
 
 - ✅ works today
-- ❌ not done by hollerback: an agent reads and replies through the MCP tools
+- ❌ not done: hollerback never replies by itself; an agent reads and replies through the MCP tools
+
+hollerback itself sends the read receipt when it buffers a trusted message, whichever client reads it.
 
 ---
 
@@ -117,10 +116,16 @@ cd hollerback
 uv sync
 ```
 
-Or install from PyPI:
+Or install from PyPI (currently 0.1.0, the goosed-era release):
 
 ```bash
 uv tool install hollerback
+```
+
+Or install the current code from source:
+
+```bash
+uv tool install git+https://github.com/theronconrey/hollerback
 ```
 
 ---
@@ -184,7 +189,12 @@ uv run hollerback start --detach
 uv run hollerback doctor
 ```
 
-All green means you're ready. Send a message to your bot from Signal to test: under the default `pairing` policy an unknown number gets a pairing code (see [Pairing](#pairing)); a trusted one shows up when your agent calls `get_messages`.
+All green means you're ready. Two rows commonly fail on a fresh setup:
+
+- **home_conversation** passes only when `home_conversation` is set and listed in `access.allowed_users` (or `dm_policy` is `open`). Under `pairing`, setup does not add it to `allowed_users`. Set `home_conversation` to your own number and add that number to `allowed_users`, or ignore the row if you don't need startup and shutdown notices.
+- **systemd unit installed / active** fail while you run `hollerback start` in the foreground. They pass after `hollerback start --detach`.
+
+Send a message to your bot from Signal to test: under the default `pairing` policy an unknown number gets a pairing code (see [Pairing](#pairing)); a trusted one shows up when your agent calls `get_messages`.
 
 ---
 
@@ -199,7 +209,7 @@ hollerback start              # foreground, for debugging
 
 ---
 
-## Upgrading from 0.1.x
+## Upgrading from 0.1.x to 0.2.0
 
 Goose 1.42 removed goosed's REST API, which 0.1.x used to answer Signal messages. hollerback no longer talks to goosed at all. It is now Signal on one side and MCP on the other.
 
@@ -208,11 +218,13 @@ Goose 1.42 removed goosed's REST API, which 0.1.x used to answer Signal messages
 | No auto-replies. The gateway no longer creates Goose sessions or answers Signal messages itself. | Have an MCP client read messages with `get_messages` and answer with `send_signal_message`. Goose Desktop doesn't need to be running. |
 | `hollerback sessions` is removed. | Nothing; there are no gateway sessions to list. |
 | Config keys `acp`, `signal.provider` and `signal.model` are ignored, with one warning when the config loads. | Delete them from `config.yaml`. |
-| `access.allowed_users` entries must be quoted E.164 strings (`"+15551234567"`). Anything else is a config error and the gateway won't start. Entries match by phone number only. | Quote each number; remove spaces and dashes. |
+| `access.allowed_users` entries must be quoted E.164 strings. | Quote each number, e.g. `"+15551234567"`; no spaces or dashes. |
 | `dm_policy: allowlist` is enforced. 0.1.x did not enforce it. | Make sure everyone who should reach the gateway is in `allowed_users`. |
 | Pairing approvals are keyed on the Signal account (ACI), not the phone number. | Review your approvals; see the upgrade note under [Pairing](#pairing). |
-| MCP tools: contacts and messages carry an `aci`, and `phone_number` can be `null` when someone hides their number. `get_signal_identity` drops `goosed_connected` and reports the Signal connection instead. | Update any agent prompts or scripts that read these fields. See [Available tools](#available-tools). |
-| `hollerback doctor` no longer checks goosed. It checks that signal-cli is on loopback and lists pairing approvals. | Run `hollerback doctor` after upgrading. |
+| MCP tool fields changed (`aci` added, `goosed_connected` removed). | Update prompts or scripts that read them. See [Available tools](#available-tools). |
+| `hollerback doctor` no longer checks goosed. | Run `hollerback doctor` after upgrading. |
+
+Any other `allowed_users` entry is a config error and the gateway won't start; entries match by phone number only. Contacts and messages now carry an `aci`, and `phone_number` can be `null` when someone hides their number. `get_signal_identity` reports the Signal connection instead of goosed. `doctor` now checks that signal-cli is on loopback and lists pairing approvals.
 
 ---
 
@@ -226,9 +238,9 @@ Goose 1.42 removed goosed's REST API, which 0.1.x used to answer Signal messages
 | `allowlist` | Only numbers in `access.allowed_users`. Everyone else is dropped silently. |
 | `open` | Everyone |
 
-Messages from untrusted senders are never buffered, acknowledged, or shown to an agent.
+Messages from untrusted senders are never buffered, get no read receipt, and are never shown to an agent.
 
-Under `pairing`, unknown senders get a one-time code; the operator approves via CLI.
+Under `pairing`, unknown senders get a one-time code in reply; the operator approves via CLI.
 
 ```bash
 hollerback pairing list                      # approvals (with their ACI) and pending codes
@@ -243,7 +255,7 @@ Pairing approvals are tied to the person's Signal account (ACI), not their phone
 
 Numbers in `access.allowed_users` are trusted straight from config and are not written to `pairing.json`, so removing a number from config removes its access. A running gateway picks up `pairing approve` / `revoke` immediately.
 
-**Upgrading from 0.1.x:** 0.1.x approvals were stored by phone number only. Each is tied to a Signal account the first time someone messages from that number, so until your contacts have messaged once, a number that changed hands in the meantime would pass its approval to the new holder. hollerback logs a warning when this happens, and `hollerback pairing list` shows approvals still waiting for that first message. Older versions also copied `access.allowed_users` into `pairing.json`. At startup hollerback removes approvals for numbers that are still in `allowed_users` (they stay trusted through config). Copies of numbers you already removed from config can't be told apart from real pairings, so run `hollerback pairing list` (or `hollerback doctor`) and `hollerback pairing revoke <number>` for any approval you don't expect, especially numbers you've since removed from config.
+**Upgrading from 0.1.x:** 0.1.x stored each approval as the sender's phone number, or as their ACI if they hid their number. ACI entries load as account approvals and need nothing. Number entries are tied to a Signal account the first time someone messages from that number, so until your contacts have messaged once, a number that changed hands in the meantime would pass its approval to the new holder. hollerback logs a warning when this happens, and `hollerback pairing list` shows approvals still waiting for that first message. Older versions also copied `access.allowed_users` into `pairing.json`. At startup hollerback removes approvals for numbers that are still in `allowed_users` (they stay trusted through config). Copies of numbers you already removed from config can't be told apart from real pairings, so run `hollerback pairing list` (or `hollerback doctor`) and `hollerback pairing revoke <number>` for any approval you don't expect, especially numbers you've since removed from config.
 
 ---
 
@@ -307,12 +319,12 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 
 | Tool | Description |
 |------|-------------|
-| `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `dm_policy`, and the live Signal stream: `signal_connected`, `last_signal_event_ms`, `last_signal_error`, `buffered_messages` |
-| `list_signal_contacts` | Trusted contacts any agent can message, each with `phone_number` (`null` if hidden), `aci`, and a `source`: `config`, `pairing`, or (open policy only) `inbound` |
-| `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`; `phone_number` takes the contact's number or its `aci`. Returns `success` and `error` (`null` on success) |
-| `get_messages(phone_number?, since?)` | Buffered inbound messages from currently trusted senders, each with `phone_number`, `aci`, `text`, `timestamp`; filter by number or `aci`, or by timestamp (ms) |
+| `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `dm_policy`, live Signal stream status |
+| `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
+| `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`, by number or `aci` |
+| `get_messages(phone_number?, since?)` | Buffered inbound messages from currently trusted senders; filter by number, `aci` or timestamp (ms) |
 
-`signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting); `last_signal_error` says why.
+**Fields:** contacts have `phone_number` (`null` if hidden), `aci` and `source`. Messages have `phone_number`, `aci`, `text` and `timestamp`. `send_signal_message` returns `success` and `error` (`null` on success). `get_signal_identity` reports `signal_connected`, `last_signal_event_ms`, `last_signal_error` and `buffered_messages`; `signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting), and `last_signal_error` says why.
 
 **Contact gating:** agents can only message contacts trusted under the current `access.dm_policy`: numbers in `access.allowed_users`, plus pairing approvals under `pairing`, plus anyone who messaged in the last 24 hours under `open`. The agent cannot cold-call arbitrary numbers, and approvals or revokes apply immediately. Write `allowed_users` entries in E.164 form (`"+15551234567"`).
 
@@ -327,6 +339,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 - **Pairing is the default for a reason.** An `open` DM policy puts messages from anyone with your bot number in front of your agents, along with whatever tools those agents have.
 - **Trust follows the Signal account.** Pairing approvals are keyed on the sender's ACI, so a reassigned phone number doesn't inherit them. `access.allowed_users` can only match by number; keep it current.
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
+- **Keep at least one key in `mcp.agents`.** If `mcp.agents` is empty, the MCP server runs without authentication. `hollerback setup` always creates a `default` key.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
 - **signal-cli key material** at `~/.local/share/signal-cli` (mode 0700). Do not expose it.
@@ -338,6 +351,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 - **Linux only** - the service commands use systemd user units.
 - **No push to agents** - hollerback buffers inbound messages; an agent sees them only when it calls `get_messages`. Nothing answers until an agent checks.
 - **Buffer is not persisted** - a gateway restart empties it.
+- **No group handling** - a group message is treated as a direct message from its sender. Replies go to the sender, not the group, and under `pairing` an untrusted group member gets a pairing code by direct message.
 - **Text only** - no voice, video, reactions, attachments.
 - **signal-cli 0.14.2 quirks** - `editMessage` and `sendReadReceipt` missing from the HTTP daemon; hollerback sends read receipts with `sendReceipt` instead.
 

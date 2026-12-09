@@ -278,11 +278,11 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 | Tool | Description |
 |------|-------------|
 | `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `goosed_connected` flag |
-| `list_signal_contacts` | Contacts with active sessions (numbers any agent can message) |
-| `send_signal_message(phone_number, message)` | Send to a known contact |
-| `get_messages(phone_number?, since?)` | Buffered inbound messages; filter by sender or timestamp (ms) |
+| `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
+| `send_signal_message(phone_number, message)` | Send to a number listed by `list_signal_contacts` |
+| `get_messages(phone_number?, since?)` | Buffered inbound messages from currently trusted senders; filter by sender or timestamp (ms) |
 
-**Contact gating:** a phone number must pair through hollerback before any agent can message it. The agent cannot cold-call arbitrary numbers.
+**Contact gating:** agents can only message numbers trusted under the current `access.dm_policy`: numbers in `access.allowed_users`, plus pairing approvals under `pairing`, plus anyone who messaged in the last 24 hours under `open`. The agent cannot cold-call arbitrary numbers, and approvals or revokes apply immediately. Write `allowed_users` entries in E.164 form (`"+15551234567"`).
 
 **Buffer:** `get_messages` reads from an in-memory ring (500 messages per contact). Resets on gateway restart; not persisted.
 

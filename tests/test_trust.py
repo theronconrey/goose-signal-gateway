@@ -148,3 +148,9 @@ def test_allowlist_policy_does_not_touch_pairing_file(tmp_path):
     path.write_text(json.dumps({"approved": ["+15550000001"], "pending": []}))
     TrustPolicy("allowlist", allowed_users=["+15550000001"], pairing=PairingStore(path))
     assert json.loads(path.read_text())["approved"] == ["+15550000001"]
+
+
+@pytest.mark.parametrize("entry", ["15551234567", "+1 555 123 4567", "+1-555-123-4567", "+0123456789", "+１５５５１２３４５６７"])
+def test_allowed_users_must_be_e164(tmp_path, entry):
+    with pytest.raises(ValueError, match="E.164"):
+        _load_access(tmp_path, {"allowed_users": [entry]})

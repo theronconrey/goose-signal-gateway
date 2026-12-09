@@ -6,6 +6,7 @@ Atomic writes. Missing keys fall back to defaults.
 """
 
 import ipaddress
+import re
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -103,10 +104,17 @@ def _allowed_users(value) -> list[str]:
                 f'in config.yaml, e.g. - "+15551234567"'
             )
         item = item.strip()
-        if not item:
-            raise ValueError("access.allowed_users contains an empty entry")
+        if not _E164.fullmatch(item):
+            raise ValueError(
+                f"access.allowed_users entry {item!r} is not an E.164 number "
+                f'(a + followed by 8-15 digits, no spaces or dashes, e.g. "+15551234567")'
+            )
         out.append(item)
     return out
+
+
+# signal-cli reports senders in this form, so trust checks compare exact strings
+_E164 = re.compile(r"\+[1-9][0-9]{7,14}")
 
 
 def is_loopback_host(host: str) -> bool:

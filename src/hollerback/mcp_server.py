@@ -17,6 +17,7 @@ Goose Desktop setup:
   Request Headers: Authorization: Bearer <agent_key>
 """
 
+import asyncio
 import logging
 import secrets as _secrets
 from collections.abc import AsyncIterator
@@ -135,8 +136,9 @@ def build_mcp_server(
     )
 
     async def _recipients() -> list[tuple[str, str]]:
-        """Evaluated per call, so pairing approvals and revokes apply live."""
-        out = trust.contacts()
+        """Evaluated per call, so pairing approvals and revokes apply live.
+        Runs in a thread: the pairing store takes a blocking file lock."""
+        out = await asyncio.to_thread(trust.contacts)
         if trust.policy == "open":
             known = {n for n, _ in out}
             out += [(n, "inbound") for n in await message_buffer.senders() if n not in known]
@@ -165,7 +167,7 @@ def build_mcp_server(
         first to discover phone numbers — do not guess or infer them from other
         sources. source is "config" (listed by the gateway owner), "pairing"
         (approved via a pairing code) or, only under the open policy,
-        "inbound" (has messaged the gateway recently). The gateway owner
+        "inbound" (messaged the gateway in the last 24 hours). The gateway owner
         appears here once listed or paired.
         """
         return [{"phone_number": n, "source": src} for n, src in await _recipients()]
@@ -175,11 +177,17 @@ def build_mcp_server(
         """
         Retrieve messages received from Signal contacts.
 
+        Only messages from people who are trusted right now are returned; if a
+        contact's access is revoked, their buffered messages are withheld.
         phone_number: optional filter — only return messages from this number.
         since: optional Unix timestamp (ms) — only return messages newer than this.
         Returns list of {"phone_number": str, "text": str, "timestamp": int}.
         """
-        return await message_buffer.get(phone_number=phone_number, since=since)
+        msgs = await message_buffer.get(phone_number=phone_number, since=since)
+        if trust.policy == "open":
+            return msgs
+        trusted = {n for n, _ in await _recipients()}
+        return [m for m in msgs if m["phone_number"] in trusted]
 
     send_description = _SEND_DESCRIPTION
     if style_prompt:

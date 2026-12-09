@@ -166,3 +166,48 @@ async def test_send_open_policy_needs_prior_inbound(tmp_path):
     [ok] = await _call(mcp, "send_signal_message", {"phone_number": "+3333", "message": "hello"})
     [no] = await _call(mcp, "send_signal_message", {"phone_number": "+4444", "message": "hello"})
     assert ok["success"] is True and no["success"] is False
+
+
+# ── G1.2 review follow-ups ───────────────────────────────────────────────────
+
+async def test_get_messages_withholds_revoked_sender(tmp_path):
+    trust = _pairing_trust(tmp_path, approved=["+2222"])
+    buffer = MessageBuffer()
+    await buffer.append("+2222", "before revoke", 1)
+    mcp, _ = _server(trust, buffer=buffer)
+    assert len(await _call(mcp, "get_messages")) == 1
+    PairingStore(tmp_path / "pairing.json").revoke_approval("+2222")
+    assert await _call(mcp, "get_messages") == []
+    assert await _call(mcp, "get_messages", {"phone_number": "+2222"}) == []
+
+
+async def test_inbound_contacts_expire_and_are_bounded(tmp_path, monkeypatch):
+    import hollerback.message_buffer as mb
+    now = [1_000_000.0]
+    monkeypatch.setattr(mb.time, "time", lambda: now[0])
+    buffer = MessageBuffer(max_senders=3)
+    for n in ("+3001", "+3002", "+3003", "+3004"):
+        await buffer.append(n, "hi", 1)
+        now[0] += 1
+    assert await buffer.senders() == ["+3002", "+3003", "+3004"]  # oldest evicted
+    now[0] += mb.INBOUND_CONTACT_MAX_AGE_S
+    assert await buffer.senders() == []  # older than 24h
+    mcp, _ = _server(TrustPolicy("open"), buffer=buffer)
+    assert await _contacts(mcp) == []
+
+
+async def test_contacts_do_not_block_event_loop_on_pairing_lock(tmp_path):
+    import asyncio, fcntl, os, time
+    trust = _pairing_trust(tmp_path, approved=["+2222"])
+    mcp, _ = _server(trust)
+    fd = os.open(tmp_path / "pairing.json.lock", os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # another process holds the lock
+    try:
+        call = asyncio.create_task(_contacts(mcp))
+        start = time.monotonic()
+        await asyncio.sleep(0.2)  # the loop must stay responsive meanwhile
+        assert time.monotonic() - start < 0.5
+        assert not call.done()
+    finally:
+        os.close(fd)
+    assert await call == [("+2222", "pairing")]

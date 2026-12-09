@@ -42,7 +42,7 @@
 - Message deduplication
 - MCP server on port 7322 with three tools:
   - `get_signal_identity` — returns gateway Signal number
-  - `list_signal_contacts` — lists contacts with active sessions
+  - `list_signal_contacts` — lists trusted contacts (session-based at the time of this report; now from TrustPolicy, see docs/roadmap)
   - `send_signal_message` — sends Signal message from any MCP client
 - Auth: per-agent Bearer tokens under `mcp.agents` in config; `secrets.compare_digest`
 - systemd user service (`hollerback.service`), enabled and running

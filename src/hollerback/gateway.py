@@ -273,7 +273,8 @@ class Gateway:
 
         # Trust first: nothing below (dedup cache, approvals, buffer, receipts,
         # agents) may be touched by a message from an untrusted sender.
-        trusted = self._trust.is_trusted(sender)
+        # the pairing store takes a blocking file lock; keep it off the loop
+        trusted = await asyncio.to_thread(self._trust.is_trusted, sender)
         if not trusted and self._pairing is None:
             log.info("Dropping message from %s: not allowed by dm_policy %r",
                      sender, self._trust.policy)
@@ -289,7 +290,7 @@ class Gateway:
         key = ConversationKey(kind="dm", identifier=sender)
 
         if not trusted:
-            code = self._pairing.request_code(sender)
+            code = await asyncio.to_thread(self._pairing.request_code, sender)
             if code is None:
                 reply = ALREADY_PENDING_MESSAGE
             else:

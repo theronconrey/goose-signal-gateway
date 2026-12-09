@@ -44,11 +44,11 @@ The server uses the MCP streamable-HTTP transport. Every session requires a two-
 | Tool | Purpose |
 |------|---------|
 | `get_signal_identity` | Gateway account number, mode, goosed status |
-| `list_signal_contacts` | Active paired contacts — the valid recipients for `send_signal_message` |
-| `get_messages` | Buffered inbound messages; filter by `phone_number` or `since` (ms timestamp) |
-| `send_signal_message` | Send to a paired contact (must appear in `list_signal_contacts`) |
+| `list_signal_contacts` | Trusted contacts (from `TrustPolicy`: config allowlist, pairing approvals, or recent inbound under `open`) — the valid recipients for `send_signal_message` |
+| `get_messages` | Buffered inbound messages from currently trusted senders; filter by `phone_number` or `since` (ms timestamp) |
+| `send_signal_message` | Send to a trusted contact (must appear in `list_signal_contacts`) |
 
-**Sending to the owner:** The gateway's own Signal account is `daemon.account` in `config.yaml` — that is the *gateway's* number, not the owner's. The owner's number appears in `list_signal_contacts` after they pair. Always call `list_signal_contacts` first to find valid recipients.
+**Sending to the owner:** The gateway's own Signal account is `daemon.account` in `config.yaml` — that is the *gateway's* number, not the owner's. The owner's number appears in `list_signal_contacts` once it is in `access.allowed_users` or paired. Always call `list_signal_contacts` first to find valid recipients.
 
 ## Message formatting contract
 

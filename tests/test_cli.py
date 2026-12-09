@@ -141,10 +141,10 @@ def test_revoke_warns_when_number_is_in_allowed_users(tmp_path):
     cfg_path = tmp_path / "config.yaml"
     cfg = Config()
     cfg.daemon.account = "+10000000000"
-    cfg.access.allowed_users = ["+1111"]
+    cfg.access.allowed_users = ["+15550001111"]
     cfg.pairing.storage = tmp_path / "pairing.json"
     save_config(cfg, cfg_path)
-    result = CliRunner().invoke(cli, ["--config", str(cfg_path), "pairing", "revoke", "+1111"])
+    result = CliRunner().invoke(cli, ["--config", str(cfg_path), "pairing", "revoke", "+15550001111"])
     assert result.exit_code == 1
     assert "still trusted" in result.output
     assert "Revoked" not in result.output
@@ -156,13 +156,13 @@ def test_pairing_list_shows_approvals_and_config_overlap(tmp_path):
     cfg_path = tmp_path / "config.yaml"
     cfg = Config()
     cfg.daemon.account = "+10000000000"
-    cfg.access.allowed_users = ["+1111"]
+    cfg.access.allowed_users = ["+15550001111"]
     cfg.pairing.storage = tmp_path / "pairing.json"
     save_config(cfg, cfg_path)
-    (tmp_path / "pairing.json").write_text(json.dumps({"approved": ["+1111", "+2222"], "pending": []}))
+    (tmp_path / "pairing.json").write_text(json.dumps({"approved": ["+15550001111", "+15550002222"], "pending": []}))
     result = CliRunner().invoke(cli, ["--config", str(cfg_path), "pairing", "list"])
     assert result.exit_code == 0, result.output
-    assert "+1111" in result.output and "+2222" in result.output
+    assert "+15550001111" in result.output and "+15550002222" in result.output
     assert "yes" in result.output
 
 
@@ -174,9 +174,9 @@ def test_doctor_lists_pairing_approvals(tmp_path):
     cfg.daemon.account = "+10000000000"
     cfg.pairing.storage = tmp_path / "pairing.json"
     save_config(cfg, cfg_path)
-    (tmp_path / "pairing.json").write_text(json.dumps({"approved": ["+2222"], "pending": []}))
+    (tmp_path / "pairing.json").write_text(json.dumps({"approved": ["+15550002222"], "pending": []}))
     rows = {label: (ok, detail) for label, ok, detail in _run_doctor(cfg_path)}
-    assert "+2222" in rows["pairing approvals"][1]
+    assert "+15550002222" in rows["pairing approvals"][1]
 
 
 def test_pairing_commands_report_corrupt_file_cleanly(tmp_path):

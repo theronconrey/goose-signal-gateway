@@ -23,6 +23,7 @@ import logging
 import re
 import sys
 import threading
+import unicodedata
 from typing import Callable
 
 import httpx
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 
 CHANNEL_PROTOCOL = "2025-06-18"
 _META_KEY = re.compile(r"[A-Za-z0-9_]+")  # Claude Code silently drops other keys
+_ACI = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 INSTRUCTIONS = (
     "Signal messages from people this hollerback gateway trusts arrive as "
@@ -50,14 +52,29 @@ def negotiate(requested: str | None) -> str:
     return CHANNEL_PROTOCOL
 
 
-_TAG = re.compile(r"<(\s*/?\s*channel)", re.IGNORECASE)
+# `<` and characters a reader (or a model) could take for one
+_LT_LIKE = frozenset("<\uff1c\ufe64\u2039\u3008\u27e8\u276e\u02c2\u2329\u27ea\u29fc")
 
 
 def neutralize(text: str) -> str:
     """Message text is shown to Claude inside a <channel> tag. A sender must not
-    be able to close it and open a forged one (e.g. posing as another chat_id),
-    so `<channel` / `</channel` lose their `<` (replaced by a lookalike)."""
-    return _TAG.sub(lambda m: "\u2039" + m.group(1), text)
+    be able to close it and open a forged one (e.g. posing as another chat_id).
+
+    For every `<`-like character, look at what follows with invisible format
+    characters removed and full-width/case folded; if it spells `channel` or
+    `/channel`, replace that one character with `[`, which reads as plain
+    text. Nothing else in the message changes."""
+    out = list(text)
+    for i, ch in enumerate(text):
+        if ch not in _LT_LIKE:
+            continue
+        tail = "".join(c for c in text[i + 1:i + 80] if unicodedata.category(c) != "Cf")
+        tail = unicodedata.normalize("NFKC", tail).casefold().lstrip()
+        if tail.startswith("/"):
+            tail = tail[1:].lstrip()
+        if tail.startswith("channel"):
+            out[i] = "["
+    return "".join(out)
 
 
 def channel_notification(m: dict) -> dict:
@@ -127,7 +144,7 @@ class Channel:
         except ValueError:
             log.warning("ignoring malformed message event")
             return None
-        if (not isinstance(m, dict) or not isinstance(m.get("aci"), str) or not m["aci"]
+        if (not isinstance(m, dict) or not isinstance(m.get("aci"), str) or not _ACI.fullmatch(m["aci"])
                 or not isinstance(m.get("text"), str)
                 or not (m.get("phone_number") is None or is_e164(m.get("phone_number")))):
             log.warning("ignoring malformed message event")
@@ -223,30 +240,43 @@ def _version() -> str:
 
 
 async def serve_stdio(channel: Channel) -> None:
-    """Read JSON-RPC lines from stdin until EOF; follow /events once initialized."""
+    """Read JSON-RPC lines from stdin until EOF; follow /events once initialized.
+
+    stdin is read on a daemon thread, so Ctrl-C exits at once instead of
+    waiting for a blocked readline."""
     loop = asyncio.get_running_loop()
+    lines: asyncio.Queue = asyncio.Queue()
+
+    def reader():
+        for line in sys.stdin:
+            loop.call_soon_threadsafe(lines.put_nowait, line)
+        loop.call_soon_threadsafe(lines.put_nowait, None)  # EOF
+
+    threading.Thread(target=reader, name="stdin", daemon=True).start()
     events: asyncio.Task | None = None
-    while True:
-        line = await loop.run_in_executor(None, sys.stdin.readline)
-        if not line:
-            break
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            log.warning("ignoring malformed JSON-RPC line")
-            continue
-        if not isinstance(msg, dict):
-            continue
-        for resp in channel.handle(msg):
-            channel._write(resp)
-        if channel.initialized and events is None:
-            events = asyncio.create_task(channel.run_events())
-    channel.stop()
-    if events is not None:
-        await asyncio.gather(events, return_exceptions=True)
+    try:
+        while True:
+            line = await lines.get()
+            if line is None:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                log.warning("ignoring malformed JSON-RPC line")
+                continue
+            if not isinstance(msg, dict):
+                continue
+            for resp in channel.handle(msg):
+                channel._write(resp)
+            if channel.initialized and events is None:
+                events = asyncio.create_task(channel.run_events())
+    finally:
+        channel.stop()
+        if events is not None:
+            await asyncio.gather(events, return_exceptions=True)
 
 
 _stdout_lock = threading.Lock()

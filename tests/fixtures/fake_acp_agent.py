@@ -8,6 +8,10 @@ The prompt text picks the behaviour:
   "pid"        reply with the process id
   "stderr"     write a 100 KB stderr line and 300 KB more, then reply
   "orphan"     start a child that keeps stdout/stderr open for 20 s, then exit
+  "write"      ask permission (options in an odd order), reply with the outcome
+  "write-hang" ask permission and wait for the answer however long it takes
+  "mode"       reply with the session's current mode
+Sessions start in mode "auto" (FAKE_ACP_MODES=none: no modes reported)
   anything     reply "echo: <text>" in two chunks
 Every request is appended to the file named by FAKE_ACP_LOG, if set.
 """
@@ -20,6 +24,10 @@ import sys
 from acp import PROTOCOL_VERSION, run_agent
 from acp.schema import (
     AgentCapabilities,
+    PermissionOption,
+    SessionMode,
+    SessionModeState,
+    ToolCallUpdate,
     AgentMessageChunk,
     InitializeResponse,
     NewSessionResponse,
@@ -40,6 +48,7 @@ def _log(event, **kw):
 class FakeAgent:
     def __init__(self):
         self.cancelled: dict[str, asyncio.Event] = {}
+        self.modes: dict[str, str] = {}
 
     def on_connect(self, conn):
         self.conn = conn
@@ -51,7 +60,17 @@ class FakeAgent:
     async def new_session(self, cwd, **kw):
         sid = f"session-{next(_ids)}"
         _log("new_session", session=sid, cwd=cwd)
-        return NewSessionResponse(session_id=sid)
+        if os.environ.get("FAKE_ACP_MODES") == "none":
+            return NewSessionResponse(session_id=sid)
+        self.modes[sid] = "auto"
+        return NewSessionResponse(session_id=sid, modes=SessionModeState(
+            current_mode_id="auto",
+            available_modes=[SessionMode(id=m, name=m) for m in ("default", "acceptEdits", "auto")]))
+
+    async def set_session_mode(self, session_id, mode_id, **kw):
+        _log("set_mode", session=session_id, mode=mode_id)
+        self.modes[session_id] = mode_id
+        return None
 
     async def _say(self, sid, text):
         await self.conn.session_update(session_id=sid, update=AgentMessageChunk(
@@ -72,6 +91,25 @@ class FakeAgent:
             import subprocess
             subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
             os._exit(4)
+        if text in ("write", "write-hang"):
+            _log("ask", session=session_id)
+            resp = await self.conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(tool_call_id="t1", title="Write /tmp/x.txt",
+                                         raw_input={"file_path": "/tmp/x.txt", "content": "hi"}),
+                options=[PermissionOption(option_id="opt-always", name="Always", kind="allow_always"),
+                         PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once"),
+                         PermissionOption(option_id="opt-allow", name="Allow", kind="allow_once")])
+            outcome = resp.outcome
+            picked = getattr(outcome, "option_id", None) or outcome.outcome
+            _log("answer", session=session_id, picked=picked)
+            if outcome.outcome == "cancelled":
+                return PromptResponse(stop_reason="cancelled")
+            await self._say(session_id, f"picked {picked}")
+            return PromptResponse(stop_reason="end_turn")
+        if text == "mode":
+            await self._say(session_id, self.modes.get(session_id, "none"))
+            return PromptResponse(stop_reason="end_turn")
         if text == "hang":
             ev = self.cancelled.setdefault(session_id, asyncio.Event())
             await ev.wait()

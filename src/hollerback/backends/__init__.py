@@ -57,7 +57,8 @@ def build_backend(agent_cfg, ask_permission: PermissionCallback | None = None) -
             raise ValueError("agent.backend acp-stdio needs agent.command")
         from .acp_stdio import AcpStdioBackend
         return AcpStdioBackend(agent_cfg.command, cwd=agent_cfg.cwd,
-                               inherit_env=agent_cfg.inherit_env, ask_permission=ask_permission)
+                               inherit_env=agent_cfg.inherit_env, ask_permission=ask_permission,
+                               permission_mode=agent_cfg.permission_mode)
     if name in BACKENDS:
         raise ValueError(f"agent.backend {name!r} is not available in this version yet")
     raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {name!r}")

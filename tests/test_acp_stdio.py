@@ -41,7 +41,7 @@ async def backend(tmp_path, agent_log):
 async def test_acp_stdio_fake_agent(backend, agent_log, tmp_path):
     reply = await asyncio.wait_for(backend.prompt("aci-1", "hello"), 30)
     assert reply == "echo: hello"  # both streamed chunks, joined
-    assert [e["event"] for e in agent_log()] == ["initialize", "new_session", "prompt"]
+    assert [e["event"] for e in agent_log()] == ["initialize", "new_session", "set_mode", "prompt"]
     assert agent_log("initialize")[0]["client"] == "hollerback"
     assert agent_log("new_session")[0]["cwd"] == str(tmp_path)
 

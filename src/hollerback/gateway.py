@@ -54,6 +54,8 @@ class Gateway:
         signal_cli_port: int = 8080,
         agent_backend: AgentBackend | None = None,
         agent_busy: str = "queue",
+        owner: str | None = None,
+        permission_timeout: float = 300.0,
     ):
         if mcp_enabled and not mcp_agents:
             raise ValueError(
@@ -96,6 +98,13 @@ class Gateway:
                                    is_allowed=self._agent_sender_trusted) \
             if agent_backend is not None else None
         self._agent_numbers: dict[str, str | None] = {}  # aci -> number, for the trust re-check
+        # the agent's tool-use requests go to the owner on Signal
+        self._broker = None
+        if agent_backend is not None:
+            from .agent_permissions import PermissionBroker
+            self._broker = PermissionBroker(owner, self._send_to_owner, timeout=permission_timeout)
+            if hasattr(agent_backend, "set_permission_callback"):
+                agent_backend.set_permission_callback(self._broker.ask)
 
         self._tasks: set[asyncio.Task] = set()
         self._accepting = True
@@ -297,7 +306,9 @@ class Gateway:
                     log.info("Pairing code %s issued for %s", code, sender)
             else:
                 await self._buffer.append(aci, number, text, msg.timestamp)
-                if self._router is not None:
+                if self._broker is not None and self._broker.take_verdict(aci, text):
+                    pass  # the owner answering a permission request, not a new turn
+                elif self._router is not None:
                     # under the intake lock: turns queue in arrival order
                     self._agent_numbers[aci] = number
                     self._router.submit(aci, text)
@@ -324,6 +335,9 @@ class Gateway:
 
     async def _send_agent_reply(self, aci: str, text: str) -> None:
         await self._signal.send(aci, text)
+
+    async def _send_to_owner(self, owner: str, text: str) -> None:
+        await self._signal.send(owner, text)
 
 
 async def _await_quietly(task: asyncio.Task) -> None:

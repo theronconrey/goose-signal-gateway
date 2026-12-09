@@ -81,6 +81,8 @@ def _build_gateway(cfg: Config, acct: str):
         signal_cli_port=cfg.daemon.signal_cli_port,
         agent_backend=build_backend(cfg.agent),
         agent_busy=cfg.agent.busy,
+        owner=cfg.access.owner,
+        permission_timeout=cfg.agent.permission_timeout,
     )
 
 

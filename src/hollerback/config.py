@@ -220,6 +220,10 @@ class AgentConfig:
     command: list[str] = field(default_factory=list)
     cwd: str | None = None
     inherit_env: list[str] = field(default_factory=list)
+    # the agent session mode that asks before tool use (requests go to
+    # access.owner on Signal), and how long an unanswered request waits
+    permission_mode: str = "default"
+    permission_timeout: float = 300.0
 
 
 @dataclass
@@ -339,7 +343,14 @@ def _agent(ag: dict) -> AgentConfig:
     cwd = ag.get("cwd")
     if cwd is not None and not isinstance(cwd, str):
         raise ValueError(f"agent.cwd must be a path, got {cwd!r}")
-    return AgentConfig(backend=backend, busy=busy, command=command, cwd=cwd, inherit_env=inherit)
+    mode = ag.get("permission_mode", "default")
+    if not isinstance(mode, str) or not mode:
+        raise ValueError(f"agent.permission_mode must be a mode name, got {mode!r}")
+    timeout = ag.get("permission_timeout", 300)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 10 <= timeout <= 3600:
+        raise ValueError(f"agent.permission_timeout must be 10-3600 seconds, got {timeout!r}")
+    return AgentConfig(backend=backend, busy=busy, command=command, cwd=cwd, inherit_env=inherit,
+                       permission_mode=mode, permission_timeout=float(timeout))
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -379,6 +390,8 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "command": config.agent.command,
             "cwd": config.agent.cwd,
             "inherit_env": config.agent.inherit_env,
+            "permission_mode": config.agent.permission_mode,
+            "permission_timeout": config.agent.permission_timeout,
         },
         "home_conversation": config.home_conversation,
     }

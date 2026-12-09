@@ -32,6 +32,9 @@ from . import PermissionCallback, PermissionRequest
 
 log = logging.getLogger(__name__)
 
+# the ACP session mode that asks before tool use; claude-agent-acp can start
+# in "auto", which never asks, so nothing would reach the owner's phone
+DEFAULT_PERMISSION_MODE = "default"
 EXIT_POLL = 0.25  # seconds between checks that the agent process is alive
 STDERR_CHUNK = 65536
 
@@ -62,13 +65,16 @@ class _Client:
 class AcpStdioBackend:
     def __init__(self, command: list[str], cwd: str | Path | None = None,
                  inherit_env: list[str] | None = None,
-                 ask_permission: PermissionCallback | None = None):
+                 ask_permission: PermissionCallback | None = None,
+                 permission_mode: str | None = DEFAULT_PERMISSION_MODE):
         if not command:
             raise ValueError("agent.command is required for agent.backend acp-stdio")
         self._command = [str(Path(command[0]).expanduser()), *command[1:]]
         self._cwd = str(Path(cwd).expanduser()) if cwd else str(Path.home())
         self._env = {k: os.environ[k] for k in (inherit_env or []) if k in os.environ}
         self._ask_permission = ask_permission
+        self._permission_mode = permission_mode
+        self._asking: dict[str, set[asyncio.Task]] = {}  # session id -> open permission asks
         self._stack: contextlib.AsyncExitStack | None = None
         self._conn = None
         self._proc = None
@@ -163,10 +169,12 @@ class AcpStdioBackend:
         sid = self._sessions.get(conversation)
         if sid is None:
             try:
-                sid = (await conn.new_session(cwd=self._cwd)).session_id
+                resp = await conn.new_session(cwd=self._cwd)
+                await self._set_mode(conn, resp)
             except ConnectionError as e:
                 exited.set()  # this connection's agent; the next turn starts a new one
                 raise AgentExited("the connection to the agent closed") from e
+            sid = resp.session_id
             self._sessions[conversation] = sid
             self._conversation_of[sid] = conversation
         return sid
@@ -200,25 +208,82 @@ class AcpStdioBackend:
             log.info("Turn for %s ended with %s", conversation, resp.stop_reason)
         return reply or None
 
+    async def _set_mode(self, conn, resp) -> None:
+        """Put a new session in the prompting mode before its first prompt."""
+        wanted, modes = self._permission_mode, resp.modes
+        if not wanted or modes is None or modes.current_mode_id == wanted:
+            return
+        available = [m.id for m in modes.available_modes]
+        if wanted not in available:
+            log.warning("Agent has no %r mode (has %s); it stays in %r and may use tools "
+                        "without asking", wanted, ", ".join(available), modes.current_mode_id)
+            return
+        await conn.set_session_mode(session_id=resp.session_id, mode_id=wanted)
+
+    def set_permission_callback(self, ask_permission: PermissionCallback | None) -> None:
+        self._ask_permission = ask_permission
+
     async def cancel(self, conversation: str) -> None:
         sid = self._sessions.get(conversation)
-        if sid is not None and self._conn is not None:
+        if sid is None:
+            return
+        # ACP: after session/cancel every pending permission request is
+        # answered "cancelled"; withdraw the owner's open questions first
+        for task in list(self._asking.get(sid, ())):
+            task.cancel()
+        if self._conn is not None:
             await self._conn.cancel(session_id=sid)
 
     # ── permissions (answered on Signal in G3.3) ─────────────────────────────
 
     async def _answer_permission(self, session_id, tool_call, options):
-        allowed = None
+        cancelled = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        allowed = False
         conversation = self._conversation_of.get(session_id)
         if self._ask_permission is not None and conversation is not None:
-            title = getattr(tool_call, "title", None) or "a tool"
-            allowed = await self._ask_permission(PermissionRequest(
-                conversation=conversation, tool=title, description=str(getattr(tool_call, "kind", "") or "")))
-        wanted = "allow_once" if allowed else "reject_once"
-        option = next((o for o in options if o.kind == wanted), None)
+            ask = asyncio.ensure_future(self._ask_permission(PermissionRequest(
+                conversation=conversation, tool=_tool_name(tool_call),
+                description=_tool_detail(tool_call))))
+            self._asking.setdefault(session_id, set()).add(ask)
+            try:
+                allowed = await ask
+            except asyncio.CancelledError:
+                if ask.cancelled() and not _cancelling():
+                    return cancelled  # withdrawn by cancel(): the turn is ending
+                raise
+            except Exception as e:
+                log.warning("Permission request failed, denying: %s", e)
+                allowed = False
+            finally:
+                self._asking.get(session_id, set()).discard(ask)
+        # by kind, never by position; never an "always" option
+        kind = "allow_once" if allowed else "reject_once"
+        option = next((o for o in options if o.kind == kind), None)
         if option is None:
-            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+            if allowed:
+                log.warning("Agent offered no allow_once option; answering cancelled")
+            return cancelled
         return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+
+
+def _cancelling() -> bool:
+    task = asyncio.current_task()
+    return bool(task and task.cancelling())
+
+
+def _tool_name(tool_call) -> str:
+    return getattr(tool_call, "title", None) or getattr(tool_call, "name", None) or "a tool"
+
+
+def _tool_detail(tool_call) -> str:
+    raw = getattr(tool_call, "raw_input", None)
+    if raw is None:
+        return str(getattr(tool_call, "kind", "") or "")
+    import json
+    try:
+        return json.dumps(raw, ensure_ascii=False)[:300]
+    except (TypeError, ValueError):
+        return str(raw)[:300]
 
 
 def _version() -> str:

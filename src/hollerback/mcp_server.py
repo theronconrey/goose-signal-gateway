@@ -75,7 +75,7 @@ class Message(TypedDict):
 
 class SendResult(TypedDict):
     success: bool
-    error: NotRequired[str]
+    error: str | None  # None on success; always present so the schema matches
 
 log = logging.getLogger(__name__)
 
@@ -261,7 +261,7 @@ def build_mcp_server(
         try:
             await signal_client.send(target, message)
             log.info("MCP → Signal %s: %r", contact["number"] or target, message[:80])
-            return {"success": True}
+            return {"success": True, "error": None}
         except Exception as e:
             log.error("MCP send_signal_message failed: %s", e)
             return {"success": False, "error": str(e)}

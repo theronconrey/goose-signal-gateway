@@ -356,3 +356,31 @@ async def test_identity_live_error_text_hides_host_and_close_is_immediate():
     await gen.aclose()
     assert closed, "HTTP stream must close as soon as the subscriber stops"
     await client.close()
+
+
+# ── every tool's structured output must satisfy its declared outputSchema ───
+# (found live: Claude CLI rejected send_signal_message's {"error": null})
+
+async def test_all_tool_outputs_match_declared_schemas(tmp_path):
+    import jsonschema
+    trust = _pairing_trust(tmp_path, approved=["+2222"])
+    buffer = MessageBuffer()
+    await buffer.append("aci-+2222", None, "hidden-number sender", 5)
+    from hollerback.signal_client import StreamStatus
+    signal = MagicMock(send=AsyncMock(return_value=1), status=StreamStatus())
+    mcp = build_mcp_server(signal_account=GATEWAY, trust=trust, signal_client=signal,
+                           message_buffer=buffer, agents=[], host="127.0.0.1", port=7322)
+    schemas = {t.name: t.outputSchema for t in await mcp.list_tools()}
+    calls = [
+        ("get_signal_identity", {}),
+        ("list_signal_contacts", {}),
+        ("get_messages", {}),
+        ("send_signal_message", {"phone_number": "+2222", "message": "ok"}),       # success
+        ("send_signal_message", {"phone_number": "+9999", "message": "nope"}),     # refusal
+        ("send_signal_message", {"phone_number": "+2222", "message": "# heading"}),  # lint
+    ]
+    for name, args in calls:
+        result = await mcp.call_tool(name, args)
+        structured = result[1] if isinstance(result, tuple) else None
+        assert structured is not None, f"{name} returned no structured output"
+        jsonschema.validate(structured, schemas[name])

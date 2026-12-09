@@ -268,7 +268,8 @@ async def test_bidi_and_invisible_characters_removed(tmp_path, stub):
     await ch.handle_async(request(preview="rm -rf \u202e/\u202c safe\u2066x\u2069\u200b",
                                   description="Write\u200d a file"))
     text = stub.sent[0]["message"]
-    assert not any(c in text for c in "\u202e\u202c\u2066\u2069\u200b\u200d")
+    assert not any(c in text for c in "\u202e\u202c\u2066\u2069\u200b")
+    assert "\ufffd" in text            # replaced visibly, not silently removed
 
 
 async def test_pending_prompts_are_pruned_and_capped(tmp_path, stub, monkeypatch):
@@ -306,3 +307,38 @@ def test_access_owner_round_trips(tmp_path):
     path = tmp_path / "config.yaml"
     save_config(cfg, path)
     assert load_config(path).access.owner == OWNER
+
+
+# ── G2.5 round 2: show non-Latin text faithfully ────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    "\u0e25\u0e1a\u0e44\u0e1f\u0e25\u0e4c\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48",  # Thai
+    "\u0930\u093f\u092a\u094b\u0930\u094d\u091f",                                    # Devanagari
+    "\u0645\u064e\u0631\u0652\u062d\u064e\u0628\u064b\u0627",                     # Arabic with harakat
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",                              # Persian with ZWNJ
+    "\U0001F468\u200d\U0001F469\u200d\U0001F467",                                     # emoji ZWJ sequence
+])
+async def test_non_latin_text_is_shown_as_written(tmp_path, stub, text):
+    # F6
+    import unicodedata
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request(preview=text))
+    assert unicodedata.normalize("NFC", text) in stub.sent[0]["message"]
+
+
+async def test_decomposed_path_reads_as_itself(tmp_path, stub):
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request(preview="/tmp/re\u0301sume\u0301.txt"))
+    assert "/tmp/r\u00e9sum\u00e9.txt" in stub.sent[0]["message"]
+
+
+async def test_hidden_characters_become_visible(tmp_path, stub):
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request(preview="https://exa\u200bmple.com"))
+    assert "exa\ufffdmple.com" in stub.sent[0]["message"]
+
+
+async def test_stacked_combining_marks_are_capped(tmp_path, stub):
+    ch, _ = make(tmp_path, stub)
+    await ch.handle_async(request(preview="a" + "\u0336" * 40 + "b"))
+    assert "a" + "\u0336" * 3 + "b" in stub.sent[0]["message"]

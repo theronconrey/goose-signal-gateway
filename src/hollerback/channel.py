@@ -441,15 +441,44 @@ class Channel:
             self._conn.cancel()
 
 
+_KEEP_JOINERS = frozenset("\u200c\u200d")  # ZWNJ/ZWJ: Persian, Indic, emoji
+_MAX_MARKS = 3
+
+
+def _visible(value: str) -> str:
+    """Show the owner what the text really is: NFC-normalise (so a decomposed
+    `résumé` reads as itself), keep combining marks (Thai, Devanagari, Arabic
+    need them) but at most 3 in a row (stacked marks can cover text), keep the
+    joiners scripts and emoji rely on, and replace every other invisible or
+    bidi control character with a visible U+FFFD rather than deleting it, so
+    hidden characters show up instead of silently disappearing."""
+    out, marks = [], 0
+    for c in unicodedata.normalize("NFC", value):
+        cat = unicodedata.category(c)
+        if c in _KEEP_JOINERS:
+            out.append(c)
+            marks = 0
+        elif cat == "Cf" or c in _INVISIBLE:
+            out.append("\ufffd")
+            marks = 0
+        elif cat in ("Mn", "Me"):
+            marks += 1
+            if marks <= _MAX_MARKS:
+                out.append(c)
+        else:
+            out.append(c)
+            marks = 0
+    return "".join(out)
+
+
 def _one_line(value, limit: int) -> str:
-    """Untrusted prompt text for the owner's phone: invisible and bidi
-    control characters removed (they can hide or reorder text), one line,
-    no backticks (code fences) or `](` (link syntax), capped. The plain-text
-    check therefore accepts it, so the details are always shown."""
+    """Untrusted prompt text for the owner's phone: invisible characters made
+    visible (see _visible), one line, no backticks (code fences) or `](` (link
+    syntax), capped. The plain-text check therefore accepts it, so the details
+    are always shown."""
     if not isinstance(value, str):
         return ""
-    visible = "".join(c for c in value if not _ignorable(c))
-    flat = " ".join(visible.split()).replace("`", "'").replace("](", "] (")
+    flat = " ".join(_visible(value).split()).replace("`", "'").replace("](", "] (")
     return flat if len(flat) <= limit else flat[:limit - 1] + "\u2026"
 
 

@@ -699,3 +699,6 @@ title = "logging.file is never wired to a handler, so nothing writes gateway.log
 [[backlog]]
 title = "parse_envelope excludes the gateway's own account by number only; also exclude its own ACI (fetch via signal-cli at start) (found in G1.5 review)"
 
+
+[[backlog]]
+title = "gate.py find_pii flags Unicode code point ranges like U+2066-2069 as phone numbers (the +E.164 pattern); require no letter before the + (found in G2.5 review)"

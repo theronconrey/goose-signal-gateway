@@ -518,3 +518,6 @@ title = "Dead config: logging.file is never wired to a handler; stream.* and ses
 
 [[backlog]]
 title = "SECURITY: with no mcp.agents configured the MCP server runs without authentication; if mcp.host is not loopback anyone who can reach it can read messages and send as the gateway. Refuse to start (or warn loudly) when agents is empty, at least off loopback (found in G1.1 review)"
+
+[[backlog]]
+title = "parse_envelope excludes the gateway's own account by number only; also exclude its own ACI (fetch via signal-cli at start) (found in G1.5 review)"

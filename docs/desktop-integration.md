@@ -1,5 +1,9 @@
 # Desktop Integration
 
+> **Historical (2026-04).** Written for goosed 1.30, when the gateway created
+> goosed sessions. goosed's REST API was removed in Goose 1.42 and hollerback no
+> longer creates sessions; see `docs/roadmap/README.md` for the current design.
+
 ## What works
 
 Sessions created by the gateway via `POST /agent/start` are fully functional in

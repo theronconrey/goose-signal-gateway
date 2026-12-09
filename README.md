@@ -1,6 +1,6 @@
 # hollerback
 
-A Signal Messenger gateway for your local Goose agent.
+A Signal Messenger gateway for the AI agents you already run, over MCP.
 
 We're Goose users. We're Signal users. We wanted the two to talk to each other. We didn't want to wait.
 
@@ -8,9 +8,9 @@ We're Goose users. We're Signal users. We wanted the two to talk to each other. 
 
 ## What it is
 
-A small daemon on your Linux box that connects your Signal number to a goosed instance you already run. Humans message the Signal number; Goose answers. Any MCP client - Claude CLI, Cursor, Goose Desktop - can also send Signal messages through the same gateway as a tool.
+A small daemon on your Linux box that gives your agents a dedicated Signal number. Trusted people message the number; hollerback holds their messages until an agent reads them. Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - reads those messages and sends replies through the same gateway as tools.
 
-Built on [signal-cli](https://github.com/AsamK/signal-cli). Inbound replies route through [Goose](https://github.com/aaif-goose/goose) via its ACP interface.
+Built on [signal-cli](https://github.com/AsamK/signal-cli). Agents connect over MCP (streamable HTTP, per-agent Bearer keys). hollerback never replies on an agent's behalf.
 
 > **Status:** Prototype. Core loop implemented, smoke-tested in production on Fedora. See [What doesn't work yet](#what-doesnt-work-yet).
 
@@ -18,11 +18,11 @@ Built on [signal-cli](https://github.com/AsamK/signal-cli). Inbound replies rout
 
 ## Relationship to `goose gateway`
 
-Goose v1.26.0 shipped an experimental first-party `goose gateway telegram` for reaching goose from Telegram. The PR title - "Gateway to chat to goose via Telegram etc" - suggests more channels may come. We're watching that space with interest.
+Goose v1.26.0 shipped an experimental first-party `goose gateway telegram` for reaching goose from Telegram.
 
-In the meantime, hollerback is what a Signal gateway looks like built from the outside against ACP. If Goose eventually grows a `goose gateway signal`, great - hollerback becomes a reference, not a competitor. If Goose decides to keep gateways in-tree and not expand beyond Telegram for a while, hollerback fills the gap for people who want Signal working today.
+hollerback is separate from Goose and speaks Signal. It doesn't drive any one agent: it is an MCP server, so Goose Desktop is one client among several.
 
-Either outcome is fine. We built this because we want to use it today.
+We built this because we want to use it today.
 
 ---
 
@@ -30,9 +30,9 @@ Either outcome is fine. We built this because we want to use it today.
 
 [OpenClaw](https://openclaw.ai/) and [Hermes Agent](https://github.com/nousresearch/hermes-agent) are excellent standalone personal-assistant platforms with broad messaging-channel support. If you're picking a platform FOR a specific messaging integration, they're likely the right choice...... today.
 
-We already run goose. Our sessions, extensions, models, and memory live in goosed. Our workflows exist in goose. We didn't want to adopt a second agent runtime just to get Signal. hollerback extends the Goose we already have without having to use Telegram today.
+We already run our agents. Our sessions, extensions, models, and workflows live in the MCP clients we use every day. We didn't want to adopt a second agent runtime just to get Signal. hollerback gives the agents we already have a Signal number.
 
-If you're primarily in the Goose ecosystem and want Signal, hollerback is for you.
+If you already have an MCP client you like and want it on Signal, hollerback is for you.
 
 ---
 
@@ -40,32 +40,32 @@ If you're primarily in the Goose ecosystem and want Signal, hollerback is for yo
 
 hollerback is one phone - a dedicated Signal number - with two use cases sharing one process and one contact list.
 
-**Use case 1: A bot answers your Signal number.** Someone messages the number, Goose picks up and replies in real time. Unattended, session-aware across conversations. This is the `goose gateway`-shaped use case.
+**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`. hollerback doesn't reply by itself: a message waits in the buffer until an agent asks for it.
 
-**Use case 2: You (or an agent you're talking to) use the number to message people.** Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - connects via standard HTTP+Bearer auth and gets tools to send Signal messages, list paired contacts, and read inbound traffic. Fully model-agnostic. Works today. have Goose delegating work to other agents? You can also have them message you direct when work is complete. 
+**Use case 2: You (or an agent you're talking to) use the number to message people.** Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - connects via standard HTTP+Bearer auth and gets tools to send Signal messages, list trusted contacts, and read inbound traffic. Fully model-agnostic. Works today. Have an agent doing long-running work? It can message you direct when the work is complete.
 
-One phone, two use cases. They share the pairing roster, the contact pool, and the inbound message buffer - because they're literally the same phone. You can run either use case alone or both together.
+One phone, two use cases. They share the trust policy, the contact pool, and the inbound message buffer - because they're literally the same phone. You can run either use case alone or both together.
 
 ---
 
 ## Which clients work for which use case
 
-| | Goose Desktop | Claude / Cursor / other MCP |
-|--|:-:|:-:|
-| **Use case 1 - bot answers the phone** | | |
-| &nbsp;&nbsp;Unattended auto-reply to Signal messages | ✅ | ❌ |
-| &nbsp;&nbsp;Sessions persist across messages | ✅ | N/A |
-| &nbsp;&nbsp;Typing indicators, read receipts | ✅ | N/A |
-| &nbsp;&nbsp;Tool approval from Signal | 🟡 | N/A |
-| **Use case 2 - you use the phone** | | |
-| &nbsp;&nbsp;Agent sends Signal messages | ✅ | ✅ |
-| &nbsp;&nbsp;List paired contacts | ✅ | ✅ |
-| &nbsp;&nbsp;Read inbound message buffer | ✅ | ✅ |
-| &nbsp;&nbsp;Identify the gateway | ✅ | ✅ |
+Every MCP client gets the same tools, so the table has one column.
+
+| | Claude CLI / Claude Desktop / Cursor / Goose Desktop / other MCP |
+|--|:-:|
+| **Use case 1 - people message the phone** | |
+| &nbsp;&nbsp;Read buffered inbound messages | ✅ |
+| &nbsp;&nbsp;Reply to the sender | ✅ |
+| &nbsp;&nbsp;Read receipts to the sender | ✅ |
+| &nbsp;&nbsp;Unattended auto-reply by hollerback | ❌ |
+| **Use case 2 - you use the phone** | |
+| &nbsp;&nbsp;Agent sends Signal messages | ✅ |
+| &nbsp;&nbsp;List trusted contacts | ✅ |
+| &nbsp;&nbsp;Identify the gateway and check the Signal connection | ✅ |
 
 - ✅ works today
-- 🟡 implemented, upstream convos needed.
-- ❌ not applicable: these agents don't run as a local daemon hollerback can route incoming messages into
+- ❌ not done by hollerback: an agent reads and replies through the MCP tools
 
 ---
 
@@ -79,24 +79,25 @@ signal-cli daemon (HTTP, default 127.0.0.1:8080)
       │  SSE event stream
       ▼
 hollerback                          ← this repo
-      │  ├─ ACP (REST+SSE) to goosed          use case 1: bot answers the phone
-      │  └─ MCP server (port 7322)            use case 2: agent uses the phone
+      │  ├─ trust check (access.dm_policy)    untrusted senders never reach an agent
+      │  ├─ inbound buffer (in memory)        use case 1: read with get_messages
+      │  └─ MCP server (port 7322)            use cases 1 and 2: send_signal_message
       │            │
       │            ├──► Goose Desktop  ─┐
       │            ├──► Claude CLI      ├─ same Signal capabilities, per-agent keys
       │            ├──► Claude Desktop  │
       │            └──► Cursor etc.    ─┘
       ▼
-Signal (phone)   ◄── replies
+Signal (phone)   ◄── replies sent by agents
 ```
 
-One process, two surfaces, one state. Details in `docs/`.
+One process, two surfaces (Signal and MCP), one state.
 
 ---
 
 ## Prerequisites
 
-**Linux only** - goosed discovery reads `/proc`. macOS/Windows not supported.
+**Linux only** - `start --detach`, `stop`, `status` and `logs` manage a systemd user unit. macOS/Windows not supported.
 
 | Requirement | Version | Install |
 |-------------|---------|---------|
@@ -104,7 +105,7 @@ One process, two surfaces, one state. Details in `docs/`.
 | signal-cli | 0.13+ | `sudo dnf install signal-cli` |
 | Python | 3.12+ | managed by `uv` |
 | uv | any | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
-| Goose | latest | [aaif-goose/goose](https://github.com/aaif-goose/goose) - required for use case 1; not needed for use case 2 alone |
+| An MCP client | any with streamable HTTP | Claude CLI, Claude Desktop, Cursor, Goose Desktop, ... |
 
 ---
 
@@ -171,7 +172,7 @@ uv run hollerback setup
 
 The wizard checks prerequisites, asks for your bot number and access policy, writes `~/.config/hollerback/config.yaml`, and writes your first agent key to `~/.config/hollerback/agent-keys/default.key` (mode 0600). It prints ready-to-paste connection commands for Claude CLI and Goose Desktop.
 
-**4. Start the gateway** (start Goose Desktop first if you want use case 1):
+**4. Start the gateway:**
 
 ```bash
 uv run hollerback start --detach
@@ -183,7 +184,7 @@ uv run hollerback start --detach
 uv run hollerback doctor
 ```
 
-All green means you're ready. Send a message to your bot from Signal to test.
+All green means you're ready. Send a message to your bot from Signal to test: under the default `pairing` policy an unknown number gets a pairing code (see [Pairing](#pairing)); a trusted one shows up when your agent calls `get_messages`.
 
 ---
 
@@ -198,20 +199,47 @@ hollerback start              # foreground, for debugging
 
 ---
 
+## Upgrading from 0.1.x
+
+Goose 1.42 removed goosed's REST API, which 0.1.x used to answer Signal messages. hollerback no longer talks to goosed at all. It is now Signal on one side and MCP on the other.
+
+| What changed | What to do |
+|--------------|------------|
+| No auto-replies. The gateway no longer creates Goose sessions or answers Signal messages itself. | Have an MCP client read messages with `get_messages` and answer with `send_signal_message`. Goose Desktop doesn't need to be running. |
+| `hollerback sessions` is removed. | Nothing; there are no gateway sessions to list. |
+| Config keys `acp`, `signal.provider` and `signal.model` are ignored, with one warning when the config loads. | Delete them from `config.yaml`. |
+| `access.allowed_users` entries must be quoted E.164 strings (`"+15551234567"`). Anything else is a config error and the gateway won't start. Entries match by phone number only. | Quote each number; remove spaces and dashes. |
+| `dm_policy: allowlist` is enforced. 0.1.x did not enforce it. | Make sure everyone who should reach the gateway is in `allowed_users`. |
+| Pairing approvals are keyed on the Signal account (ACI), not the phone number. | Review your approvals; see the upgrade note under [Pairing](#pairing). |
+| MCP tools: contacts and messages carry an `aci`, and `phone_number` can be `null` when someone hides their number. `get_signal_identity` drops `goosed_connected` and reports the Signal connection instead. | Update any agent prompts or scripts that read these fields. See [Available tools](#available-tools). |
+| `hollerback doctor` no longer checks goosed. It checks that signal-cli is on loopback and lists pairing approvals. | Run `hollerback doctor` after upgrading. |
+
+---
+
 ## Pairing
 
-The default DM policy (`pairing`) requires unknown senders to be approved. Unknown numbers get a one-time code; the operator approves via CLI.
+`access.dm_policy` decides who can reach the gateway:
+
+| Policy | Who is trusted |
+|--------|----------------|
+| `pairing` (default) | Numbers in `access.allowed_users`, plus Signal accounts an operator approved with a pairing code |
+| `allowlist` | Only numbers in `access.allowed_users`. Everyone else is dropped silently. |
+| `open` | Everyone |
+
+Messages from untrusted senders are never buffered, acknowledged, or shown to an agent.
+
+Under `pairing`, unknown senders get a one-time code; the operator approves via CLI.
 
 ```bash
-hollerback pairing list                      # pending codes
+hollerback pairing list                      # approvals (with their ACI) and pending codes
 hollerback pairing approve ABCD23            # approve
 hollerback pairing deny ABCD23               # reject
-hollerback pairing revoke +16125551234       # remove approved sender
+hollerback pairing revoke +16125551234       # remove approved sender, by number or ACI
 ```
 
-Codes are 6 characters from an unambiguous alphabet (no 0/O/1/I/L/-/_), TTL 60 minutes. Once approved, the sender can converse with the agent and the agent can message them back via MCP.
+Codes are 6 characters from an unambiguous alphabet (no 0/O/1/I/L/S), TTL 60 minutes. Once approved, the sender's messages reach your agents and agents can message them back via MCP.
 
-Pairing approvals are tied to the person's Signal account (ACI), not their phone number: if a number is later reassigned to someone else, the new holder is not trusted, and replies go to the account rather than the number. Numbers in `access.allowed_users` can only be matched by number, so remove a number from config if it changes hands.
+Pairing approvals are tied to the person's Signal account (ACI), not their phone number: if a number is later reassigned to someone else, the new holder is not trusted, and replies go to the account rather than the number. Numbers in `access.allowed_users` can only be matched by number, so remove a number from config if it changes hands. Many people hide their number (Signal's default); `pairing list` then shows `(hidden)` and agents see `phone_number: null`, but the approval still works because it is keyed on the ACI.
 
 Numbers in `access.allowed_users` are trusted straight from config and are not written to `pairing.json`, so removing a number from config removes its access. A running gateway picks up `pairing approve` / `revoke` immediately.
 
@@ -279,60 +307,45 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 
 | Tool | Description |
 |------|-------------|
-| `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `goosed_connected` flag |
-| `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
-| `send_signal_message(phone_number, message)` | Send to a number listed by `list_signal_contacts` |
-| `get_messages(phone_number?, since?)` | Buffered inbound messages from currently trusted senders; filter by sender or timestamp (ms) |
+| `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `dm_policy`, and the live Signal stream: `signal_connected`, `last_signal_event_ms`, `last_signal_error`, `buffered_messages` |
+| `list_signal_contacts` | Trusted contacts any agent can message, each with `phone_number` (`null` if hidden), `aci`, and a `source`: `config`, `pairing`, or (open policy only) `inbound` |
+| `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`; `phone_number` takes the contact's number or its `aci`. Returns `success` and `error` (`null` on success) |
+| `get_messages(phone_number?, since?)` | Buffered inbound messages from currently trusted senders, each with `phone_number`, `aci`, `text`, `timestamp`; filter by number or `aci`, or by timestamp (ms) |
 
-**Contact gating:** agents can only message numbers trusted under the current `access.dm_policy`: numbers in `access.allowed_users`, plus pairing approvals under `pairing`, plus anyone who messaged in the last 24 hours under `open`. The agent cannot cold-call arbitrary numbers, and approvals or revokes apply immediately. Write `allowed_users` entries in E.164 form (`"+15551234567"`).
+`signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting); `last_signal_error` says why.
 
-**Buffer:** `get_messages` reads from an in-memory ring (500 messages per contact). Resets on gateway restart; not persisted.
+**Contact gating:** agents can only message contacts trusted under the current `access.dm_policy`: numbers in `access.allowed_users`, plus pairing approvals under `pairing`, plus anyone who messaged in the last 24 hours under `open`. The agent cannot cold-call arbitrary numbers, and approvals or revokes apply immediately. Write `allowed_users` entries in E.164 form (`"+15551234567"`).
+
+**Sent to the account, not the number:** when a contact's `aci` is known, `send_signal_message` sends to the ACI, so a reassigned number can't redirect the message. `allowed_users` entries that haven't paired have no `aci` and are sent to by number. If one number matches more than one paired account, the send is refused; retry with the `aci`.
+
+**Buffer:** `get_messages` reads from an in-memory ring (500 messages per sender, up to 1000 senders). Resets on gateway restart; not persisted.
 
 ---
 
 ## Security posture
 
-- **Pairing is the default for a reason.** An `open` DM policy gives anyone with your bot number shell-level access through Goose's tool use.
-- **Tool approval routes to Signal.** When Goose wants to run a shell command, hollerback sends a yes/no prompt to Signal. You must reply before it proceeds. (Fully wired on the Signal side; activates when goosed exposes the corresponding ACP hook - see limitations.)
+- **Pairing is the default for a reason.** An `open` DM policy puts messages from anyone with your bot number in front of your agents, along with whatever tools those agents have.
+- **Trust follows the Signal account.** Pairing approvals are keyed on the sender's ACI, so a reassigned phone number doesn't inherit them. `access.allowed_users` can only match by number; keep it current.
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
-- **hollerback has shell access via Goose.** Treat `~/.config/hollerback/` like root credentials.
+- **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
 - **signal-cli key material** at `~/.local/share/signal-cli` (mode 0700). Do not expose it.
-- **goosed discovery** requires a `goosed` binary owned by your UID. Substring matches on process names are rejected.
 
 ---
 
 ## What doesn't work yet
 
-- **Linux only** - goosed discovery reads `/proc`.
-- **Desktop session visibility** - gateway sessions show in Goose Desktop only after a Desktop restart. Upstream fix needed: session-created events from goosed.
-- **Real-time message updates** - messages injected into an open session don't refresh the visible Desktop window. Close and reopen as a workaround.
-- **goosed port changes on restart** - goosed binds a random port each time Desktop starts. hollerback reconnects every 30s and prefers `GOOSE_PORT`. Inbound messages during the gap are buffered; auto-replies resume on reconnect.
-- **No session history replay** - goosed has no history endpoint; gateway restart starts fresh sessions.
-- **Tool approval flow** - fully wired on Signal; waiting on goosed to surface permission events via ACP.
-- **Use case 2 - inbound on non-Goose agents** - Claude CLI / Cursor can send Signal and read the inbound buffer; they can't receive real-time Signal conversations the way Goose can. Claude CLI isn't a daemon; it's waiting for you to type. Use case 1 requires Goose by design.
-- **One session per sender** - no threads/topics within a DM.
+- **Linux only** - the service commands use systemd user units.
+- **No push to agents** - hollerback buffers inbound messages; an agent sees them only when it calls `get_messages`. Nothing answers until an agent checks.
+- **Buffer is not persisted** - a gateway restart empties it.
 - **Text only** - no voice, video, reactions, attachments.
-- **signal-cli 0.14.2 quirks** - `editMessage` and `sendReadReceipt` missing from the HTTP daemon; workarounds in `docs/`.
+- **signal-cli 0.14.2 quirks** - `editMessage` and `sendReadReceipt` missing from the HTTP daemon; hollerback sends read receipts with `sendReceipt` instead.
 
 ---
 
 ## Where this is going
 
-**Short term** - land the things blocking use case 1 from feeling first-class in Goose Desktop:
-- Session creation/update events from goosed (so Signal conversations appear in Desktop in real time).
-- Session metadata on ACP so conversations carry a display name like "Signal: +16125551234" in the sidebar.
-- Approval-resolution ACP hook so the Signal-side tool-approval flow can complete.
-
-Filed as upstream asks; see `docs/UPSTREAM_ASKS.md`.
-
-**Medium term** - the things hollerback owns regardless of upstream direction:
-- Persist the inbound message buffer across restarts.
-- Per-agent scoping (which contacts each agent can see/message).
-- Per-agent audit log with `client_id` attribution on every action.
-- Optional streaming replies once `editMessage` lands upstream in signal-cli.
-
-**Long term** - watch `goose gateway`. If Goose opens the pattern to external contributors, hollerback becomes a candidate for a Rust port into the gateway module. If the direction is "channels stay internal," hollerback stays external and keeps working. If ACP-over-HTTP matures enough that "gateway" becomes "any ACP client, any language, any channel," then hollerback slots naturally into that world with minimal changes. We have a design sketch in `docs/GATEWAY_TRAIT_SKETCH.md` for the first case - not a proposal, just a concrete artifact to ground conversation if the goose team ever wants one.
+Planned work, and the reasoning behind it, lives in [`docs/roadmap/`](docs/roadmap/README.md).
 
 ---
 
@@ -340,29 +353,29 @@ Filed as upstream asks; see `docs/UPSTREAM_ASKS.md`.
 
 ```
 src/hollerback/
-├── acp_client.py      # goosed REST/SSE client
-├── approvals.py       # Signal-side tool-approval flow
+├── approvals.py       # Signal-side yes/no approval prompt (not used by the gateway at the moment)
 ├── cli.py             # hollerback CLI entry point
 ├── config.py          # config model + YAML load/save
 ├── dedup.py           # message deduplication
-├── gateway.py         # main loop: receive → session → stream → reply
-├── goosed_client.py   # goosed process discovery (/proc + GOOSE_PORT env)
-├── message_buffer.py  # in-memory per-contact message buffer
+├── gateway.py         # main loop: receive → trust check → buffer → read receipt
+├── message_buffer.py  # in-memory per-sender message buffer
 ├── mcp_server.py      # MCP HTTP server + per-agent Bearer auth
-├── pairing.py         # sender pairing handshake
-├── session_map.py     # persistent Signal conversation → session_id map
-└── signal_client.py   # signal-cli HTTP client (send, typing, receipts, SSE)
+├── pairing.py         # sender pairing handshake, approvals keyed on ACI
+├── session_map.py     # Signal conversation → session_id map (not used by the gateway at the moment)
+├── signal_client.py   # signal-cli HTTP client (send, typing, receipts, SSE)
+├── signal_lint.py     # rejects structural Markdown in outgoing messages
+└── trust.py           # TrustPolicy: one trust check for every dm_policy
 
 systemd/
 ├── hollerback.service     # user unit for the gateway
 └── signal-cli.service     # reference unit for signal-cli daemon
 
 docs/
-├── acp-findings.md              # goosed API contract notes
-├── desktop-integration.md       # Desktop session visibility investigation
-├── mcp-server-research.md       # MCP direction research and Goose internals
-├── GATEWAY_TRAIT_SKETCH.md      # informal design sketch for multi-channel goose gateway
-└── UPSTREAM_ASKS.md             # discussion post + issue drafts for aaif-goose/goose
+├── roadmap/                     # plan, goals, gate process and receipts
+├── acp-findings.md              # goosed API contract notes (historical)
+├── desktop-integration.md       # Desktop session visibility investigation (historical)
+├── mcp-server-research.md       # MCP direction research and Goose internals (historical)
+└── UPSTREAM_ASKS.md             # discussion post + issue drafts for aaif-goose/goose (historical)
 ```
 
 ---
@@ -370,9 +383,9 @@ docs/
 ## Related projects
 
 - [signal-cli](https://github.com/AsamK/signal-cli) - the Signal Messenger CLI hollerback drives.
-- [Goose](https://github.com/aaif-goose/goose) - the agent hollerback is built for. Now part of the [Agentic AI Foundation](https://aaif.io/) at the Linux Foundation.
+- [Goose](https://github.com/aaif-goose/goose) - the agent hollerback was first built for; Goose Desktop connects as an MCP client. Now part of the [Agentic AI Foundation](https://aaif.io/) at the Linux Foundation.
 - [Goose Telegram Gateway](https://goose-docs.ai/docs/experimental/remote-access/telegram-gateway) - Goose's own experimental gateway, for Telegram.
-- [OpenClaw](https://openclaw.ai/), [Hermes Agent](https://github.com/nousresearch/hermes-agent) - standalone personal-assistant platforms with broad messaging support.... but they're not Goose.
+- [OpenClaw](https://openclaw.ai/), [Hermes Agent](https://github.com/nousresearch/hermes-agent) - standalone personal-assistant platforms with broad messaging support.... but they're a second agent runtime.
 - Alternative signal-mcp projects reviewed: [`rymurr/signal-mcp`](https://github.com/rymurr/signal-mcp), [`retog/signal-mcp`](https://github.com/retog/signal-mcp), [`stefanstranger/signal-mcp-server`](https://github.com/stefanstranger/signal-mcp-server), [`piebro/signal-mcp-client`](https://github.com/piebro/signal-mcp-client).
 
 ---

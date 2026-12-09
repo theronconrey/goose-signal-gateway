@@ -1,5 +1,9 @@
 # Notes from building an external ACP consumer
 
+> **Historical (2026-04).** Written when hollerback drove goosed. goosed's REST
+> API was removed in Goose 1.42 and hollerback no longer has a goosed client;
+> see `docs/roadmap/README.md` for the current design.
+
 **Audience:** goose maintainers, ACP contributors at Block / AAIF.
 **Author:** Theron. hollerback builder / user — a Python Signal gateway that drives goosed via ACP.
 **Intent:** Share three concrete gaps I hit as an outside builder targeting ACP, so the protocol and its goose implementation are stronger when more non-IDE clients arrive. Not a feature ticket for my project. Each section below articulates the gap, explains what a single third-party consumer found, with some thoughts around a shape for the fix — with the explicit caveat that this is just my thoughts here, not a proposal.

@@ -1,5 +1,9 @@
 # Phase 0.5 — goosed API Findings
 
+> **Historical (2026-04).** Written for goosed 1.30. goosed's REST API was
+> removed in Goose 1.42 and hollerback no longer has a goosed client; see
+> `docs/roadmap/README.md` for the current design.
+
 Verified against goosed v1.30.0 (Goose Desktop, Fedora). Tested 2026-04-18.
 
 ---

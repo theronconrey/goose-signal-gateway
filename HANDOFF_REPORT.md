@@ -5,6 +5,13 @@
 **signal-cli version:** 0.14.2  
 **Repo:** theronconrey/hollerback
 
+> **Updated 2026-12-08.** Goose 1.42 removed goosed's REST API, so hollerback's
+> goosed client and discovery were removed. hollerback is now a Signal MCP
+> server: trusted inbound messages are buffered, and agents read them and reply
+> through the MCP tools. The gateway no longer auto-replies or creates Goose
+> sessions. Rows and sections about goosed below are kept as history. Current
+> plans are in `docs/roadmap/`.
+
 ---
 
 ## Status
@@ -15,14 +22,14 @@
 | 0.5 — ACP contract verification | ✅ Complete | See `docs/acp-findings.md` |
 | 1 — signal-cli client | ✅ Complete | `signal_client.py` |
 | 2 — Dedup | ✅ Complete | `dedup.py` |
-| 3 — Session map | ✅ Complete | `session_map.py` — file-backed, atomic writes, 0o600 |
-| 4 — Pairing | ✅ Complete | `pairing.py` |
-| 5 — ACP client | ✅ Complete | `acp_client.py` — see deviations below |
-| 6 — Approvals | ✅ Complete | `approvals.py` |
-| 7 — Gateway main loop | ✅ Complete | Typing indicators, read receipts, graceful drain |
-| 7b — Session metadata & Desktop visibility | ✅ Complete | Documentation only; upstream issue pending |
-| 7c — Desktop → Signal forwarding | ⏭ Deferred | Blocked on Desktop session visibility upstream fix |
-| 8 — CLI | ✅ Complete | `cli.py` — start, stop, status, logs, doctor, pairing, sessions, setup |
+| 3 — Session map | ✅ Complete | `session_map.py` — file-backed, atomic writes, 0o600. Not used by the gateway at the moment |
+| 4 — Pairing | ✅ Complete | `pairing.py`. Approvals now keyed on the Signal ACI; `trust.py` enforces every `dm_policy` |
+| 5 — ACP client | Removed | `acp_client.py` and `goosed_client.py` deleted after Goose 1.42 removed goosed's REST API |
+| 6 — Approvals | ✅ Complete | `approvals.py`. Not used by the gateway at the moment |
+| 7 — Gateway main loop | ✅ Complete | Now: trust check, buffer, read receipt, graceful drain. No auto-replies |
+| 7b — Session metadata & Desktop visibility | Obsolete | goosed-era investigation; goosed removed |
+| 7c — Desktop → Signal forwarding | Obsolete | goosed-era plan; goosed removed |
+| 8 — CLI | ✅ Complete | `cli.py` — start, stop, status, logs, doctor, pairing, setup, version. `sessions` removed |
 | 9 — systemd units | ✅ Complete | `systemd/` directory; service running on borealis.home |
 | 10 — Documentation | ✅ Complete | README rewritten to reflect hollerback direction |
 | 11 — End-to-end smoke test | ✅ Complete | Tested live; read receipts, replies, MCP tools all verified |
@@ -34,16 +41,16 @@
 
 ## What's working today
 
-- Signal → Goose: inbound messages create/resume goosed sessions, replies sent back to Signal
-- Read receipts (filled double-ticks) sent immediately on message receipt
-- Typing indicators while Goose is processing
+- Signal → buffer: inbound messages from trusted senders are buffered for agents; nothing replies automatically
+- Read receipts (filled double-ticks) sent to trusted senders on message receipt
+- Trust policy for `dm_policy` `pairing`, `allowlist` and `open`; pairing approvals keyed on the Signal ACI
 - Pairing flow for unknown senders
-- Per-conversation session locking (serialised per DM)
 - Message deduplication
-- MCP server on port 7322 with three tools:
-  - `get_signal_identity` — returns gateway Signal number
-  - `list_signal_contacts` — lists trusted contacts (session-based at the time of this report; now from TrustPolicy, see docs/roadmap)
-  - `send_signal_message` — sends Signal message from any MCP client
+- MCP server on port 7322 with four tools:
+  - `get_signal_identity`: gateway Signal number, mode, `dm_policy`, live Signal stream status
+  - `list_signal_contacts`: trusted contacts from `TrustPolicy`, each with `phone_number` and `aci`
+  - `send_signal_message`: sends to a trusted contact by number or aci; delivered to the ACI when known
+  - `get_messages`: buffered inbound messages from currently trusted senders
 - Auth: per-agent Bearer tokens under `mcp.agents` in config; `secrets.compare_digest`
 - systemd user service (`hollerback.service`), enabled and running
 - Published to PyPI as `hollerback 0.1.0`; installable via `uv tool install hollerback`
@@ -62,7 +69,7 @@
 
 ## Deviations from original spec
 
-### goosed API (Phase 5)
+### goosed API (Phase 5, historical: goosed removed)
 
 | Spec | Reality | Impact |
 |------|---------|--------|
@@ -72,13 +79,13 @@
 | `resolve_permission` | No such endpoint | Approval flow sends Signal prompt but ACP handshake cannot complete |
 | `permission_request` notifications | Not surfaced by goosed v1.30.0 | Approval flow implemented but never triggered |
 
-### `manage_goosed` not implemented
+### `manage_goosed` not implemented (historical)
 
 Gateway assumes goosed is already running. Auto-spawning goosed as a child process is not implemented.
 
 ---
 
-## Open upstream issues to file
+## Open upstream issues to file (historical: goosed removed)
 
 1. **Desktop session list does not surface externally-created sessions.**
    goosed sessions created by the gateway appear in `GET /sessions` but not in Desktop's sidebar. Desktop reads local state only; no polling or WebSocket notification for externally-created sessions. Fix: goosed should emit a `sessionCreated` WebSocket event; Desktop should call `loadSessions()` on receipt.
@@ -107,11 +114,10 @@ From external review — all addressed:
 | 8 | `mcp_server.py` auth tests — 6 cases covering wrong/right/prefix/multi-agent |
 | 9 | `verify=False` on goosed HTTPS — acceptable (localhost only); documented |
 
+Fixes 6 and 9 no longer apply: the goosed code they touched has been removed.
+
 ---
 
 ## Next steps
 
-1. Share `docs/UPSTREAM_ASKS.md` with goose maintainers / AAIF Discord
-2. Phase 7c — Desktop → Signal forwarding (blocked on upstream session visibility fix)
-3. Persist inbound message buffer across restarts
-4. Per-agent scoping and audit log
+See `docs/roadmap/` for the current plan.

@@ -2,7 +2,7 @@
 
 ## What this is
 
-A Python service bridging Signal Messenger to AI agents via MCP. Signal conversations become live goosed sessions (when goosed is available); any MCP client (Claude CLI, Goose Desktop, Cursor, etc.) can also send messages and read inbound messages directly via the MCP tools.
+A Python service bridging Signal Messenger to AI agents via MCP. Inbound Signal messages from trusted senders are buffered; any MCP client (Claude CLI, Goose Desktop, Cursor, etc.) reads them and replies through the MCP tools. The gateway never replies on an agent's behalf and has no goosed or ACP client.
 
 This is a proof-of-concept prototype.
 
@@ -14,19 +14,28 @@ goal, treat its checks as the spec, record check/attest/review receipts with
 `scripts/gate.py`, and close the goal only when the gate passes. Reviews must
 come from a different agent or person than the implementer.
 
-**The goosed notes below are historical.** goosed's REST API was removed in
-Goose 1.42 (July 2026); `docs/roadmap/README.md` explains what replaced it and
-why M1 removes hollerback's goosed client.
+goosed's REST API was removed in Goose 1.42, and hollerback's goosed client
+and discovery were removed with it. `docs/acp-findings.md`,
+`docs/desktop-integration.md` and `docs/UPSTREAM_ASKS.md` describe that era and
+are historical. Old config keys `acp`, `signal.provider` and `signal.model` are
+ignored with one warning (`_warn_legacy_goosed_keys` in `config.py`).
 
 ## Key findings (read before modifying)
 
-Full goosed API contract: `docs/acp-findings.md`. Critical points:
-
-- goosed runs **HTTPS** with a self-signed cert. Always `verify=False`.
-- Auth header is `X-Secret-Key`, not `Authorization: Bearer`.
-- Port is dynamic per Goose Desktop launch. Discovered via `GOOSE_PORT` env var (preferred) or `/proc` socket scan fallback.
-- New sessions need `POST /agent/update_provider` before they can reply.
 - signal-cli in daemon mode: use SSE at `GET /api/v1/events`. The `receive` JSON-RPC method does not work in daemon mode.
+- Sender identity is the Signal ACI (`sourceUuid`). The phone number is display and allowlist matching only, and is often hidden. Envelopes without `sourceUuid` are dropped.
+
+## Trust
+
+`TrustPolicy` (`src/hollerback/trust.py`) is the single trust check for every
+`access.dm_policy`. Every inbound path asks `is_trusted(aci, number)` before a
+message is buffered, acknowledged, or shown to an agent.
+
+- `pairing` (default): `access.allowed_users` by number, plus pairing approvals by ACI in `pairing.json`.
+- `allowlist`: only `access.allowed_users`; everyone else is dropped silently.
+- `open`: everyone.
+
+`access.allowed_users` must be quoted E.164 strings; config loading rejects anything else. Those numbers are trusted straight from config and never written to `pairing.json`. 0.1.x `pairing.json` approvals were number-only; they load as legacy entries and are rekeyed to the sender's ACI on their first message (see `pairing.py`).
 
 ## MCP auth
 
@@ -43,10 +52,12 @@ The server uses the MCP streamable-HTTP transport. Every session requires a two-
 
 | Tool | Purpose |
 |------|---------|
-| `get_signal_identity` | Gateway account number, mode, goosed status |
-| `list_signal_contacts` | Trusted contacts (from `TrustPolicy`: config allowlist, pairing approvals, or recent inbound under `open`) — the valid recipients for `send_signal_message` |
-| `get_messages` | Buffered inbound messages from currently trusted senders; filter by `phone_number` or `since` (ms timestamp) |
-| `send_signal_message` | Send to a trusted contact (must appear in `list_signal_contacts`) |
+| `get_signal_identity` | Gateway account number, mode, `dm_policy`, and live stream status: `signal_connected`, `last_signal_event_ms`, `last_signal_error`, `buffered_messages` |
+| `list_signal_contacts` | Trusted contacts (from `TrustPolicy`: config allowlist, pairing approvals, or recent inbound under `open`), each with `phone_number` (None if hidden), `aci`, `source`. These are the valid recipients for `send_signal_message` |
+| `get_messages` | Buffered inbound messages from currently trusted senders, each with `phone_number`, `aci`, `text`, `timestamp`; filter by `phone_number` (a number or an aci) or `since` (ms timestamp) |
+| `send_signal_message` | Send to a trusted contact (must appear in `list_signal_contacts`); `phone_number` takes a number or an aci, and the message goes to the ACI when known |
+
+Tool outputs match their declared TypedDict schemas in `mcp_server.py`; `send_signal_message` always returns both `success` and `error`.
 
 **Sending to the owner:** The gateway's own Signal account is `daemon.account` in `config.yaml` — that is the *gateway's* number, not the owner's. The owner's number appears in `list_signal_contacts` once it is in `access.allowed_users` or paired. Always call `list_signal_contacts` first to find valid recipients.
 
@@ -62,20 +73,19 @@ emphasis pass through untouched. See `src/hollerback/signal_lint.py`. Extra
 owner-specific style guidance can be appended via `signal.style_prompt` in
 `config.yaml` (rendered into the tool description).
 
-## Graceful degradation
+## Inbound flow
 
-The gateway starts and operates without goosed. When goosed is unavailable:
-- Inbound messages are buffered in `MessageBuffer` (in-memory, 500 msg/contact cap).
-- `get_messages` MCP tool returns buffered messages.
-- Auto-replies to Signal are held until goosed reconnects.
-- `_goosed_reconnect_loop` polls every 30 seconds and wires up `ApprovalCoordinator` automatically on reconnect.
+- Trusted inbound messages are buffered in `MessageBuffer` (in-memory, keyed by ACI, 500 messages per sender, 1000 senders) and the sender gets a read receipt.
+- Untrusted senders under `pairing` get a pairing code; they are not buffered and get no read receipt.
+- `get_messages` MCP tool returns buffered messages. The buffer is not persisted.
+- `approvals.py` and `session_map.py` are not used by the gateway at the moment.
 
 ## Environment
 
-- Linux (uses `/proc` for goosed discovery fallback)
+- Linux (`start --detach`, `stop`, `status`, `logs` use systemd user units)
 - Python 3.12+ managed with `uv`
 - signal-cli running as HTTP daemon, default `127.0.0.1:8080` (`daemon.signal_cli_host` / `daemon.signal_cli_port` in config.yaml; keep it on loopback)
-- Goose Desktop optional (gateway runs without it)
+- Any MCP client over streamable HTTP
 
 ## Running
 

@@ -366,6 +366,50 @@ def _java_major(version_line: str) -> int | None:
     return None
 
 
+# ── channel ───────────────────────────────────────────────────────────────────
+
+@cli.command("channel")
+@click.option("--agent", "agent_name", default=None,
+              help="Which mcp.agents key to use (default: the first).")
+@click.option("--log-level", default="WARNING",
+              type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"]))
+@click.pass_context
+def channel_cmd(ctx, agent_name, log_level):
+    """Claude Code channel: push trusted Signal messages into a running session.
+
+    Claude Code starts this over stdio (see the README). It follows the
+    gateway's /events stream, so `hollerback start` must be running.
+    """
+    import httpx as _httpx
+    from .channel import Channel, serve_stdio, write_stdout
+    from .pairing import PairingStore
+    from .trust import TrustPolicy
+
+    # stdout is the MCP protocol: logs go to stderr only
+    logging.basicConfig(stream=sys.stderr, level=getattr(logging, log_level),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = _load_or_exit(ctx.obj["config_path"])
+    agents = cfg.mcp.agents
+    if not cfg.mcp.enabled or not agents:
+        err_console.print("[red]The channel needs the MCP server: set mcp.enabled and an mcp.agents key.[/red]")
+        sys.exit(1)
+    agent = next((a for a in agents if a.name == agent_name), None) if agent_name else agents[0]
+    if agent is None:
+        err_console.print(f"[red]No mcp.agents entry named {agent_name!r}[/red]")
+        sys.exit(1)
+
+    pairing = None
+    if cfg.access.dm_policy == "pairing":
+        pairing = PairingStore(cfg.pairing.storage, code_ttl=timedelta(minutes=cfg.pairing.code_ttl_minutes),
+                               max_pending=cfg.pairing.max_pending)
+    trust = TrustPolicy(cfg.access.dm_policy, allowed_users=cfg.access.allowed_users, pairing=pairing)
+    host = "127.0.0.1" if cfg.mcp.host in ("0.0.0.0", "::") else cfg.mcp.host
+    url = str(_httpx.URL(scheme="http", host=host, port=cfg.mcp.port, path="/events"))
+
+    channel = Channel(trust=trust, events_url=url, key=agent.key, write=write_stdout)
+    asyncio.run(serve_stdio(channel))
+
+
 # ── pairing ───────────────────────────────────────────────────────────────────
 
 @cli.group()

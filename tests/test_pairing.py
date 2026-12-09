@@ -307,3 +307,20 @@ def test_f4_trust_answer_survives_unwritable_file(tmp_path):
     s._refresh()
     assert s.is_approved(ACI_A, "+15550001111") is True  # no exception, answer kept
     assert path.read_text() == "{broken"
+
+
+def test_f6_leftover_code_keeps_known_number(tmp_path):
+    s = PairingStore(tmp_path / "p.json")
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    leftover = s.request_code(ACI_A, None)   # a later code for the same account, number hidden
+    s.approve(leftover)
+    assert dict(s.list_approved())[ACI_A] == "+15550001111"
+
+
+def test_f7_config_trusted_sender_releases_number_from_stale_pairing(tmp_path):
+    from hollerback.trust import TrustPolicy
+    s = PairingStore(tmp_path / "p.json")
+    s.approve(s.request_code(ACI_A, "+15550001111"))
+    t = TrustPolicy("pairing", allowed_users=["+15550001111"], pairing=s)
+    assert t.is_trusted(ACI_B, "+15550001111")    # B now has the number, trusted via config
+    assert dict(s.list_approved())[ACI_A] is None # A keeps trust but not the number

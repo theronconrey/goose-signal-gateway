@@ -153,7 +153,7 @@ class PairingStore:
                 if pending.source not in self._approved.values():
                     self._legacy_numbers.add(pending.source)
             else:
-                self._approved[pending.source] = None
+                self._approved.setdefault(pending.source, None)  # keep a known number
                 if pending.number:
                     self._claim_number(pending.source, pending.number)
             self._flush()
@@ -194,6 +194,18 @@ class PairingStore:
                 self._flush()
                 return True
             return False
+
+    def release_number(self, holder_aci: str, number: str) -> None:
+        """`holder_aci` was seen presenting `number` but is trusted some other
+        way (the config allowlist). Clear the number from any other paired
+        account so sends by number can't reach that account by mistake."""
+        with self._locked():
+            self._refresh()
+            stale = [a for a, n in self._approved.items() if n == number and a != holder_aci]
+            for a in stale:
+                self._approved[a] = None
+            if stale:
+                self._best_effort_flush()
 
     def drop_approvals(self, numbers) -> list[str]:
         """Remove approvals for these numbers; returns the ones removed.

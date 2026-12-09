@@ -147,14 +147,16 @@ def build_mcp_server(
                     out.append({"number": number, "aci": aci, "source": "inbound"})
         return [c for c in out if c["number"] != signal_account]
 
-    def _resolve(contacts: list[dict], identifier: str) -> dict | None:
+    _AMBIGUOUS = object()
+
+    def _resolve(contacts: list[dict], identifier: str):
         """Find the contact named by a phone number or ACI. When both a config
         entry and a paired account share a number, prefer the paired account,
         whose ACI pins the actual person."""
         matches = [c for c in contacts if identifier in (c["number"], c["aci"])]
         paired = [c for c in matches if c["aci"]]
         if len({c["aci"] for c in paired}) > 1:
-            return None  # ambiguous number: the caller must use the aci
+            return _AMBIGUOUS  # the caller must use the aci
         return (paired or matches or [None])[0]
 
     @mcp.tool()
@@ -217,7 +219,18 @@ def build_mcp_server(
             log.info("MCP send_signal_message rejected: %s", lint_error)
             return {"success": False, "error": lint_error}
 
-        contact = _resolve(await _recipients(), phone_number)
+        contacts = await _recipients()
+        contact = _resolve(contacts, phone_number)
+        if contact is _AMBIGUOUS:
+            acis = sorted(c["aci"] for c in contacts if c["aci"] and c["number"] == phone_number)
+            return {
+                "success": False,
+                "error": (
+                    f"{phone_number} matches more than one paired account ({', '.join(acis)}). "
+                    "Retry with the aci of the person you mean, from list_signal_contacts "
+                    "or from the message you are replying to."
+                ),
+            }
         if contact is None:
             log.info("MCP send_signal_message refused: %s is not a trusted contact", phone_number)
             return {

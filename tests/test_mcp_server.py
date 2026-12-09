@@ -239,3 +239,13 @@ async def test_send_never_reaches_new_holder_of_paired_number(tmp_path):
     [r] = await _call(mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"})
     assert r["success"] is True
     signal.send.assert_awaited_once_with("aci-+2222", "hi")  # the account, not whoever has +2222 now
+
+
+async def test_ambiguous_number_error_tells_agent_to_use_aci(tmp_path):
+    import json as _json
+    path = tmp_path / "pairing.json"
+    path.write_text(_json.dumps({"approved": [{"aci": "aci-A", "number": "+2222"},
+                                              {"aci": "aci-B", "number": "+2222"}], "pending": []}))
+    mcp, _ = _server(TrustPolicy("pairing", pairing=PairingStore(path)))
+    [r] = await _call(mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"})
+    assert "aci" in r["error"] and "aci-A" in r["error"] and "aci-B" in r["error"]

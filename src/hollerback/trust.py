@@ -70,5 +70,8 @@ class TrustPolicy:
         if self.policy == "allowlist":
             return number is not None and number in self._allowed
         if number is not None and number in self._allowed:
+            # a paired account may still list this number from before it
+            # changed hands; release it so sends by number reach this sender
+            self.pairing.release_number(aci, number)
             return True
         return self.pairing.is_approved(aci, number)

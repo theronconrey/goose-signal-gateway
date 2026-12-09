@@ -448,7 +448,8 @@ _MAX_MARKS = 3
 def _visible(value: str) -> str:
     """Show the owner what the text really is: NFC-normalise (so a decomposed
     `résumé` reads as itself), keep combining marks (Thai, Devanagari, Arabic
-    need them) but at most 3 in a row (stacked marks can cover text), keep the
+    need them) but at most 3 in a row (stacked marks can cover text; a dropped
+    run shows as one U+FFFD), keep the
     joiners scripts and emoji rely on, and replace every other invisible or
     bidi control character with a visible U+FFFD rather than deleting it, so
     hidden characters show up instead of silently disappearing."""
@@ -465,6 +466,8 @@ def _visible(value: str) -> str:
             marks += 1
             if marks <= _MAX_MARKS:
                 out.append(c)
+            elif marks == _MAX_MARKS + 1:
+                out.append("\ufffd")  # marks dropped here: show that, once
         else:
             out.append(c)
             marks = 0

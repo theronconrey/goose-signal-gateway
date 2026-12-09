@@ -341,4 +341,4 @@ async def test_hidden_characters_become_visible(tmp_path, stub):
 async def test_stacked_combining_marks_are_capped(tmp_path, stub):
     ch, _ = make(tmp_path, stub)
     await ch.handle_async(request(preview="a" + "\u0336" * 40 + "b"))
-    assert "a" + "\u0336" * 3 + "b" in stub.sent[0]["message"]
+    assert "a" + "\u0336" * 3 + "\ufffd" + "b" in stub.sent[0]["message"]  # F7: the cut is visible

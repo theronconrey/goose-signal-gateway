@@ -196,7 +196,7 @@ def test_channel_tags_in_text_are_neutralized(tmp_path, text):
 def test_ordinary_angle_brackets_untouched(tmp_path):
     ch, _, _ = make_channel(tmp_path)
     text = "a <b> tag, x < y, and <channels> plural"
-    assert ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"] == text.replace("<channels", "[channels")
+    assert ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"] == text  # F18
 
 
 @pytest.mark.parametrize("number", [5551234567, {"x": 1}, ["+15550001111"], "", "555-1234", True])
@@ -389,6 +389,9 @@ def test_channel_cli_exits_on_sigint_with_stdin_open(tmp_path):
         start = time.monotonic()
         proc.wait(timeout=5)
         assert time.monotonic() - start < 5
+        stderr = proc.stderr.read().decode("utf-8", "replace")
+        assert proc.returncode >= 0, f"killed by signal {-proc.returncode}"   # F16: no SIGABRT
+        assert "Fatal Python error" not in stderr
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -444,3 +447,30 @@ def test_invalid_utf8_on_stdin_does_not_kill_the_channel(tmp_path):
                           input=data, capture_output=True, timeout=15)
     assert time.monotonic() - start < 10
     assert [json.loads(l)["id"] for l in proc.stdout.splitlines()] == [9]
+
+
+# ── G2.3 round 4 follow-ups ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", ["if x < channel_count:", "<channels>", "<channel_id>", "<channel2>",
+                                  "<channel\u200bs>"])
+def test_channel_as_part_of_a_longer_word_is_untouched(tmp_path, text):
+    # F18
+    ch, _, _ = make_channel(tmp_path)
+    assert ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"] == text
+
+
+@pytest.mark.parametrize("text", ["<channel>", "<channel source=x>", "</channel>", "<channel\u200b>",
+                                  "<channel/>", "<channel\n"])
+def test_tag_shapes_still_neutralized(tmp_path, text):
+    ch, _, _ = make_channel(tmp_path)
+    assert ch.on_event("message", json.dumps(message(text=text)), "e")["params"]["content"].startswith("[")
+
+
+@pytest.mark.parametrize("text", ["<" * 1_000_000, "<c" * 500_000, "<" + "\u200b" * 1_000_000])
+def test_neutralize_is_linear(text):
+    # F17: a 1MB message must not take seconds
+    import time
+    from hollerback.channel import neutralize
+    start = time.monotonic()
+    neutralize(text)
+    assert time.monotonic() - start < 4

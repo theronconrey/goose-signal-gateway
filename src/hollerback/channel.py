@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import sys
 import threading
@@ -78,20 +79,34 @@ def _ignorable(c: str) -> bool:
             or "\ufe00" <= c <= "\ufe0f")
 
 
+def _fold(c: str) -> str:
+    return unicodedata.normalize("NFKC", c).casefold().translate(_HOMOGLYPHS)
+
+
 def _spells_channel(text: str, start: int) -> bool:
-    """Does text[start:] read as `channel` or `/channel` once invisible
-    characters are skipped (no limit) and width, case and common lookalike
-    letters are folded? Leading whitespace and a slash are allowed."""
-    seen = ""
-    for c in text[start:]:
+    """Does the text from `start` read as a `channel` or `/channel` tag name
+    once invisible characters are skipped (no limit) and width, case and
+    common lookalike letters are folded? Leading whitespace and a slash are
+    allowed; the name must end there (`channels`, `channel_count` don't count).
+    Walks by index, so scanning a whole message stays linear."""
+    seen, n, j = "", len(text), start
+    while j < n:
+        c = text[j]
+        j += 1
         if _ignorable(c):
             continue
-        seen += unicodedata.normalize("NFKC", c).casefold().translate(_HOMOGLYPHS)
+        seen += _fold(c)
         s = seen.lstrip()
         if s.startswith("/"):
             s = s[1:].lstrip()
         if s.startswith("channel"):
-            return True
+            rest = s[len("channel"):]
+            while not rest and j < n:          # look at the next visible char
+                c = text[j]
+                j += 1
+                if not _ignorable(c):
+                    rest = _fold(c)
+            return not (rest[:1].isalnum() or rest[:1] == "_")
         if s and not "channel".startswith(s):
             return False
         if len(seen) > 64:  # only whitespace so far: not a tag
@@ -289,9 +304,20 @@ async def serve_stdio(channel: Channel) -> None:
     lines: asyncio.Queue = asyncio.Queue()
 
     def reader():
+        # os.read on the raw fd, not sys.stdin: a daemon thread blocked inside
+        # a buffered reader at interpreter shutdown aborts the process
+        fd, pending = sys.stdin.fileno(), b""
         try:
-            for raw in sys.stdin.buffer:
-                loop.call_soon_threadsafe(lines.put_nowait, raw.decode("utf-8", "replace"))
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                pending += chunk
+                *complete, pending = pending.split(b"\n")
+                for raw in complete:
+                    loop.call_soon_threadsafe(lines.put_nowait, raw.decode("utf-8", "replace"))
+            if pending:
+                loop.call_soon_threadsafe(lines.put_nowait, pending.decode("utf-8", "replace"))
         finally:
             loop.call_soon_threadsafe(lines.put_nowait, None)  # EOF, whatever happened
 

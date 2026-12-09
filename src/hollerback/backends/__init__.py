@@ -63,6 +63,15 @@ def build_backend(agent_cfg, ask_permission: PermissionCallback | None = None,
                                permission_mode=agent_cfg.permission_mode,
                                session_store=SessionStore(agent_cfg.sessions_file),
                                namespace=namespace)
+    if name == "acp-goose":
+        if isinstance(agent_cfg, str):
+            raise ValueError("agent.backend acp-goose needs agent.url or agent.discover")
+        from ..session_map import SessionStore
+        from .acp_goose import AcpGooseBackend
+        return AcpGooseBackend(url=agent_cfg.url, secret=agent_cfg.secret, discover=agent_cfg.discover,
+                               cwd=agent_cfg.cwd, ask_permission=ask_permission,
+                               permission_mode=agent_cfg.permission_mode,
+                               session_store=SessionStore(agent_cfg.sessions_file), namespace=namespace)
     if name in BACKENDS:
         raise ValueError(f"agent.backend {name!r} is not available in this version yet")
     raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {name!r}")

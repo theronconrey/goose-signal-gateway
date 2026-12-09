@@ -1,0 +1,178 @@
+"""G3.4: the acp-goose backend against a fake `goose serve` (the SDK's WebSocket
+server running the in-repo fake agent, behind an X-Secret-Key check)."""
+import asyncio
+import importlib.util
+import os
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+
+from hollerback.backends.acp_goose import AcpGooseBackend, GooseAuthError, discover_goose_serve
+from hollerback.config import load_config
+
+SECRET = "s3cret-for-tests"
+_spec = importlib.util.spec_from_file_location(
+    "fake_acp_agent", Path(__file__).parent / "fixtures" / "fake_acp_agent.py")
+fake_agent = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fake_agent)
+
+
+@pytest.fixture(autouse=True)
+def goose_modes(monkeypatch):
+    monkeypatch.setenv("FAKE_ACP_MODESET", "goose")  # auto, approve, smart_approve
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+async def goose_serve():
+    """A fake goose serve on a free port; yields its ws URL."""
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.routing import WebSocketRoute
+    from acp.ws.server import handle_websocket
+
+    async def acp(ws):
+        if ws.headers.get("x-secret-key") != SECRET:
+            await ws.close(code=1008)  # rejected before accept: HTTP 403
+            return
+        await handle_websocket(fake_agent.FakeAgent(), ws)
+
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(Starlette(routes=[WebSocketRoute("/acp", acp)]),
+                                           host="127.0.0.1", port=port, log_level="warning"))
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            break
+        await asyncio.sleep(0.02)
+    yield f"ws://127.0.0.1:{port}/acp", server
+    server.should_exit = True
+    await asyncio.wait_for(task, 10)
+
+
+async def test_acp_goose_sends_secret(goose_serve, tmp_path):
+    # with goose serve's real mode set: the session is switched to approve
+    url, _ = goose_serve
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path)
+    await asyncio.wait_for(b.start(), 10)
+    try:
+        assert await asyncio.wait_for(b.prompt("aci-1", "hello"), 10) == "echo: hello"
+        assert await asyncio.wait_for(b.prompt("aci-1", "mode"), 10) == "approve"  # asks before tools
+    finally:
+        await b.close()
+
+
+def test_acp_goose_permission_mode_defaults():
+    from hollerback.backends.acp_stdio import AcpStdioBackend
+    assert AcpGooseBackend(url="ws://x/acp")._permission_mode == "approve"
+    assert AcpGooseBackend(url="ws://x/acp", permission_mode="smart_approve")._permission_mode == "smart_approve"
+    assert AcpStdioBackend(["x"])._permission_mode == "default"
+
+
+async def test_acp_goose_sends_secret_rejected_is_a_config_error(goose_serve, tmp_path):
+    url, _ = goose_serve
+    b = AcpGooseBackend(url=url, secret="wrong", cwd=tmp_path)
+    with pytest.raises(GooseAuthError, match="refused the secret") as e:
+        await asyncio.wait_for(b.start(), 10)
+    assert "wrong" not in str(e.value)  # the secret is never echoed
+    await b.close()
+
+
+async def test_acp_goose_sends_secret_reconnects_after_drop(goose_serve, tmp_path):
+    url, server = goose_serve
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path)
+    await b.start()
+    try:
+        assert await asyncio.wait_for(b.prompt("aci-1", "hello"), 10) == "echo: hello"
+        await b._stack.aclose()  # the connection goes away under us
+        with pytest.raises(Exception):
+            await asyncio.wait_for(b.prompt("aci-1", "lost"), 10)
+        assert await asyncio.wait_for(b.prompt("aci-1", "back"), 10) == "echo: back"
+    finally:
+        await b.close()
+
+
+def test_acp_goose_sends_secret_config(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("agent:\n  backend: acp-goose\n  url: ws://127.0.0.1:3284/acp\n  secret: 'abc'\n")
+    cfg = load_config(path)
+    assert (cfg.agent.url, cfg.agent.secret, cfg.agent.discover) == ("ws://127.0.0.1:3284/acp", "abc", False)
+    path.write_text("agent:\n  backend: acp-goose\n")
+    with pytest.raises(ValueError, match="needs agent.url"):
+        load_config(path)
+    path.write_text("agent:\n  backend: acp-goose\n  url: http://x/acp\n")
+    with pytest.raises(ValueError, match="ws:// or wss://"):
+        load_config(path)
+
+
+# ── discovery ────────────────────────────────────────────────────────────────
+
+def fake_proc(root: Path, pid: int, argv: list[str], env: dict[str, str]):
+    d = root / str(pid)
+    d.mkdir(parents=True)
+    (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    (d / "environ").write_bytes(b"\0".join(f"{k}={v}".encode() for k, v in env.items()) + b"\0")
+
+
+def test_acp_goose_discovery_same_uid(tmp_path):
+    fake_proc(tmp_path, 100, ["/usr/bin/bash"], {})
+    fake_proc(tmp_path, 200, ["/usr/lib/Goose/resources/bin/goose", "serve", "--port", "4123"],
+              {"GOOSE_SERVER__SECRET_KEY": "disc-secret", "HOME": "/home/x"})
+    (tmp_path / "self").mkdir()
+    assert discover_goose_serve(tmp_path) == ("ws://127.0.0.1:4123/acp", "disc-secret")
+
+
+def test_acp_goose_discovery_same_uid_ignores_other_users(tmp_path):
+    fake_proc(tmp_path, 200, ["goose", "serve"], {"GOOSE_SERVER__SECRET_KEY": "theirs"})
+    assert discover_goose_serve(tmp_path, uid=os.getuid() + 1) is None
+
+
+def test_acp_goose_discovery_same_uid_flags(tmp_path):
+    fake_proc(tmp_path, 300, ["goose", "serve", "--host=::1", "--port=5000", "--tls"], {})
+    assert discover_goose_serve(tmp_path) == ("wss://[::1]:5000/acp", None)
+    fake_proc(tmp_path, 301, ["goose", "session"], {})  # not a server
+
+
+async def test_acp_goose_discovery_same_uid_never_logs_secret(goose_serve, tmp_path, caplog):
+    import logging
+    url, _ = goose_serve
+    port = url.split(":")[2].split("/")[0]
+    procs = tmp_path / "proc"
+    fake_proc(procs, 400, ["goose", "serve", "--port", port], {"GOOSE_SERVER__SECRET_KEY": SECRET})
+    b = AcpGooseBackend(discover=True, proc_root=procs, cwd=tmp_path)
+    with caplog.at_level(logging.DEBUG):
+        await b.start()
+        try:
+            assert await asyncio.wait_for(b.prompt("aci-1", "hi"), 10) == "echo: hi"
+        finally:
+            await b.close()
+    assert SECRET not in caplog.text
+
+
+async def test_acp_goose_discovery_same_uid_none_running(tmp_path):
+    (tmp_path / "proc").mkdir()
+    b = AcpGooseBackend(discover=True, proc_root=tmp_path / "proc", cwd=tmp_path)
+    with pytest.raises(RuntimeError, match="no running `goose serve`"):
+        await b.start()
+    await b.close()
+
+
+async def test_acp_goose_sends_secret_no_approve_mode_fails_closed(goose_serve, tmp_path, monkeypatch):
+    # an agent without the prompting mode is not used, rather than run unasked
+    from hollerback.backends.acp_stdio import PermissionModeError
+    monkeypatch.setenv("FAKE_ACP_MODESET", "other")
+    url, _ = goose_serve
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path)
+    await b.start()
+    try:
+        with pytest.raises(PermissionModeError):
+            await asyncio.wait_for(b.prompt("aci-1", "hello"), 10)
+    finally:
+        await b.close()

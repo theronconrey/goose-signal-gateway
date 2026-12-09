@@ -83,7 +83,7 @@ class AcpStdioBackend:
     def __init__(self, command: list[str], cwd: str | Path | None = None,
                  inherit_env: list[str] | None = None,
                  ask_permission: PermissionCallback | None = None,
-                 permission_mode: str | None = DEFAULT_PERMISSION_MODE,
+                 permission_mode: str | None = None,
                  session_store: SessionStore | None = None,
                  namespace: str = ""):
         if not command:
@@ -92,7 +92,8 @@ class AcpStdioBackend:
         self._cwd = str(Path(cwd).expanduser()) if cwd else str(Path.home())
         self._env = {k: os.environ[k] for k in (inherit_env or []) if k in os.environ}
         self._ask_permission = ask_permission
-        self._permission_mode = permission_mode
+        # None: this backend's default; "agent" opts out of the check
+        self._permission_mode = permission_mode or DEFAULT_PERMISSION_MODE
         # sessions outlive this process: keyed by agent command and directory
         self._store = session_store
         # the namespace (the gateway's Signal account) keeps two gateways on one
@@ -121,16 +122,25 @@ class AcpStdioBackend:
         async with self._lock:
             await self._spawn()
 
+    async def _open(self, stack: contextlib.AsyncExitStack):
+        """Connect to the agent: (connection, process or None, exited event).
+        The stdio backend spawns agent.command; subclasses connect elsewhere."""
+        conn, proc = await stack.enter_async_context(spawn_agent_process(
+            _Client(self), self._command[0], *self._command[1:],
+            env=self._env, cwd=self._cwd))
+        exited = asyncio.Event()
+        self._watch = [asyncio.create_task(self._wait_exit(proc, exited)),
+                       asyncio.create_task(self._drain_stderr(proc))]
+        return conn, proc, exited
+
+    def _label(self) -> str:
+        return self._command[0]
+
     async def _spawn(self) -> None:
         await self._teardown()
         stack = contextlib.AsyncExitStack()
         try:
-            conn, proc = await stack.enter_async_context(spawn_agent_process(
-                _Client(self), self._command[0], *self._command[1:],
-                env=self._env, cwd=self._cwd))
-            exited = asyncio.Event()
-            self._watch = [asyncio.create_task(self._wait_exit(proc, exited)),
-                           asyncio.create_task(self._drain_stderr(proc))]
+            conn, proc, exited = await self._open(stack)
             init = await asyncio.wait_for(conn.initialize(
                 protocol_version=PROTOCOL_VERSION,
                 # no fs or terminal: the agent uses its own tools on its own machine
@@ -148,7 +158,7 @@ class AcpStdioBackend:
         self._can_resume = getattr(sc, "resume", None) is not None
         self._can_list = getattr(sc, "list", None) is not None
         self._listed_cache = None
-        log.info("ACP agent started: %s (protocol %s)", self._command[0], init.protocol_version)
+        log.info("ACP agent started: %s (protocol %s)", self._label(), init.protocol_version)
 
     async def _wait_exit(self, proc, exited: asyncio.Event) -> None:
         # returncode, not proc.wait(): wait() also waits for every pipe to

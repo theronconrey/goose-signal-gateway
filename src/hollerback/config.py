@@ -222,10 +222,15 @@ class AgentConfig:
     inherit_env: list[str] = field(default_factory=list)
     # the agent session mode that asks before tool use (requests go to
     # access.owner on Signal), and how long an unanswered request waits
-    permission_mode: str = "default"
+    permission_mode: str | None = None  # None: the backend's own (default / approve)
     permission_timeout: float = 300.0
     # which agent session each conversation uses, so restarts can resume it
     sessions_file: Path = field(default_factory=lambda: _STATE / "agent-sessions.json")
+    # acp-goose: the goose serve WebSocket URL (ws://127.0.0.1:3284/acp) and its
+    # GOOSE_SERVER__SECRET_KEY, or discover a goose serve run by this user
+    url: str | None = None
+    secret: str | None = None
+    discover: bool = False
 
 
 @dataclass
@@ -345,19 +350,29 @@ def _agent(ag: dict) -> AgentConfig:
     cwd = ag.get("cwd")
     if cwd is not None and not isinstance(cwd, str):
         raise ValueError(f"agent.cwd must be a path, got {cwd!r}")
-    mode = ag.get("permission_mode", "default")
-    if not isinstance(mode, str) or not mode:
+    mode = ag.get("permission_mode")
+    if mode is not None and (not isinstance(mode, str) or not mode):
         raise ValueError(f"agent.permission_mode must be a mode name, got {mode!r}")
     timeout = ag.get("permission_timeout", 300)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 10 <= timeout <= 3600:
         raise ValueError(f"agent.permission_timeout must be 10-3600 seconds, got {timeout!r}")
+    url, secret, discover = ag.get("url"), ag.get("secret"), ag.get("discover", False)
+    if url is not None and (not isinstance(url, str) or not url.startswith(("ws://", "wss://"))):
+        raise ValueError(f"agent.url must be a ws:// or wss:// URL, got {url!r}")
+    if secret is not None and not isinstance(secret, str):
+        raise ValueError("agent.secret must be a string (quote it in config.yaml)")
+    if not isinstance(discover, bool):
+        raise ValueError(f"agent.discover must be true or false, got {discover!r}")
+    if backend == "acp-goose" and not url and not discover:
+        raise ValueError("agent.backend acp-goose needs agent.url (with agent.secret) or agent.discover: true")
     sessions_file = ag.get("sessions_file")
     if sessions_file is not None and not isinstance(sessions_file, str):
         raise ValueError(f"agent.sessions_file must be a path, got {sessions_file!r}")
     return AgentConfig(backend=backend, busy=busy, command=command, cwd=cwd, inherit_env=inherit,
                        permission_mode=mode, permission_timeout=float(timeout),
                        sessions_file=Path(os.path.expanduser(sessions_file)) if sessions_file
-                       else _STATE / "agent-sessions.json")
+                       else _STATE / "agent-sessions.json",
+                       url=url, secret=secret, discover=discover)
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -400,6 +415,9 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "permission_mode": config.agent.permission_mode,
             "permission_timeout": config.agent.permission_timeout,
             "sessions_file": str(config.agent.sessions_file),
+            "url": config.agent.url,
+            "secret": config.agent.secret,
+            "discover": config.agent.discover,
         },
         "home_conversation": config.home_conversation,
     }

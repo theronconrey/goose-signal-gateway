@@ -54,6 +54,13 @@ def _log(event, **kw):
             f.write(json.dumps({"event": event, "pid": os.getpid(), **kw}) + "\n")
 
 
+def _mode_names():
+    # FAKE_ACP_MODESET=goose: goose serve 1.62's modes
+    if os.environ.get("FAKE_ACP_MODESET") == "goose":
+        return ("auto", "approve", "smart_approve")
+    return ("default", "acceptEdits", "auto")
+
+
 def _state_path():
     return os.environ.get("FAKE_ACP_STATE")
 
@@ -108,12 +115,12 @@ class FakeAgent:
         self.modes[sid] = "auto"
         return NewSessionResponse(session_id=sid, modes=SessionModeState(
             current_mode_id="auto",
-            available_modes=[SessionMode(id=m, name=m) for m in ("default", "acceptEdits", "auto")]))
+            available_modes=[SessionMode(id=m, name=m) for m in _mode_names()]))
 
     def _modes(self, sid):
         self.modes[sid] = "auto"
         return SessionModeState(current_mode_id="auto",
-                                available_modes=[SessionMode(id=m, name=m) for m in ("default", "acceptEdits", "auto")])
+                                available_modes=[SessionMode(id=m, name=m) for m in _mode_names()])
 
     async def load_session(self, cwd, session_id, **kw):
         from acp import RequestError

@@ -212,9 +212,10 @@ def test_backend_none_unchanged_config_rejects_unknown(tmp_path, section, err):
         load_config(path)
 
 
-@pytest.mark.parametrize("name", ["acp-goose"])
-def test_backend_none_unchanged_unbuilt_backends_say_so(name):
-    with pytest.raises(ValueError, match="not available in this version yet"):
+@pytest.mark.parametrize("name, err", [("acp-stdio", "needs agent.command"),
+                                       ("acp-goose", "needs agent.url or agent.discover")])
+def test_backend_none_unchanged_backend_by_name_needs_config(name, err):
+    with pytest.raises(ValueError, match=err):
         build_backend(name)
 
 

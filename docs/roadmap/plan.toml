@@ -137,11 +137,50 @@ review = "none"
   desc = "the owner has read the roadmap and agreed to the A -> B -> C order"
 
 [[goal]]
+id = "G1.7"
+milestone = "M1"
+title = "One trust check for every dm_policy (allowlist was unenforced)"
+outcome = "A single TrustPolicy (src/hollerback/trust.py) decides is_trusted(sender) for pairing, allowlist and open. The gateway uses it for every inbound message. Under allowlist, unknown senders are dropped silently: no reply, no read receipt, nothing buffered, nothing forwarded to an agent."
+depends = ["G1.0"]
+paths = ["src/hollerback", "tests"]
+notes = "Found 2026-12-08 while preparing G1.1: Gateway only built a PairingStore when dm_policy == 'pairing' and nothing checked access.allowed_users, so 'allowlist' behaved like 'open'. Ordered first because G1.2's contact list builds on the same trust check."
+
+  [[goal.check]]
+  id = "trust-unit"
+  desc = "tests/test_trust.py covers all three policies and rejects unknown policy names"
+  run = "uv run pytest -q tests/test_trust.py"
+
+  [[goal.check]]
+  id = "allowlist-drop"
+  desc = "test *allowlist_drops_unknown*: unknown sender under allowlist gets no reply/receipt and is not buffered"
+  run = "uv run pytest -q tests/test_gateway.py -k allowlist_drops_unknown"
+
+  [[goal.check]]
+  id = "allowlist-accept"
+  desc = "test *allowlist_accepts_listed*: listed sender is buffered as before"
+  run = "uv run pytest -q tests/test_gateway.py -k allowlist_accepts_listed"
+
+  [[goal.check]]
+  id = "open-accept"
+  desc = "test *open_policy_accepts*: open policy still accepts any sender"
+  run = "uv run pytest -q tests/test_gateway.py -k open_policy_accepts"
+
+  [[goal.check]]
+  id = "single-path"
+  desc = "the old pairing_enabled switch is gone; policy is passed through as dm_policy"
+  run = "! grep -rn 'pairing_enabled' src/hollerback"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
 id = "G1.1"
 milestone = "M1"
 title = "Remove the goosed REST client and discovery"
 outcome = "Gateway runs as Signal <-> MCP only. acp_client.py and goosed_client.py are gone; approvals.py stays as pure logic (reused in M2/M3) but is unwired. Inbound messages always go to MessageBuffer."
-depends = ["G1.0"]
+depends = ["G1.2"]
 paths = ["src/hollerback", "tests"]
 notes = "Goose >= 1.42 has no goosed REST API (crate removed in block/goose#10224). Legacy goosed keys in config.yaml must load without error and log one deprecation warning."
 
@@ -185,7 +224,7 @@ id = "G1.2"
 milestone = "M1"
 title = "Contacts come from the pairing store (issue #1, item 2)"
 outcome = "list_signal_contacts and send_signal_message's recipient check read PairingStore approvals, not sessions.json. Deleting sessions.json no longer removes contacts."
-depends = ["G1.1"]
+depends = ["G1.7"]
 paths = ["src/hollerback/mcp_server.py", "src/hollerback/pairing.py", "src/hollerback/gateway.py", "tests"]
 
   [[goal.check]]
@@ -300,7 +339,7 @@ id = "G1.GATE"
 milestone = "M1"
 title = "M1 exit gate"
 outcome = "Every M1 goal is closed, a full regression sweep passes at one commit, and 0.2.0 is ready to publish."
-depends = ["G1.1", "G1.2", "G1.3", "G1.5", "G1.6"]
+depends = ["G1.7", "G1.1", "G1.2", "G1.3", "G1.5", "G1.6"]
 paths = ["src", "tests", "pyproject.toml"]
 
   [[goal.check]]

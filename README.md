@@ -175,7 +175,7 @@ systemctl --user enable --now signal-cli@+1XXXXXXXXXX
 uv run hollerback setup
 ```
 
-The wizard checks prerequisites, asks for your bot number and access policy, writes `~/.config/hollerback/config.yaml`, and writes your first agent key to `~/.config/hollerback/agent-keys/default.key` (mode 0600). It prints ready-to-paste connection commands for Claude CLI and Goose Desktop.
+The wizard checks prerequisites, asks for your bot number and access policy, writes `~/.config/hollerback/config.yaml`, and writes your first agent key to `~/.config/hollerback/agent-keys/default.key` (mode 0600). It prints ready-to-paste connection settings for Claude CLI, the Claude Code channel and Goose Desktop.
 
 **4. Start the gateway:**
 
@@ -291,6 +291,60 @@ claude mcp add --transport http hollerback http://127.0.0.1:7322/mcp \
 4. Click **Add Extension**
 
 **Claude Desktop / Cursor / others:** standard HTTP MCP connection to `http://127.0.0.1:7322/mcp` with `Authorization: Bearer <key>`.
+
+### Claude Code channel
+
+The tools above wait for an agent to call `get_messages`. The channel pushes messages instead: a trusted Signal message shows up in a running Claude Code session as it arrives, and Claude answers with the channel's `reply` tool. Claude Code channels are a research preview, so this needs a development flag and may change with Claude Code.
+
+`hollerback setup` prints these settings with your paths filled in.
+
+1. Add the channel to `.mcp.json` in your project directory. Claude Code starts it over stdio; it follows the gateway, so `hollerback start` must be running.
+
+   ```json
+   {
+     "mcpServers": {
+       "hollerback": {
+         "command": "/path/to/hollerback",
+         "args": ["channel"]
+       }
+     }
+   }
+   ```
+
+   With a config file other than `~/.config/hollerback/config.yaml`, use `"args": ["--config", "/path/to/config.yaml", "channel"]`. `--agent <name>` picks an `mcp.agents` key other than the first.
+
+2. Allow the reply tool in `.claude/settings.json`. Without this, Claude Code asks before every reply, and Signal messages that arrive meanwhile wait until you answer.
+
+   ```json
+   {
+     "permissions": {
+       "allow": ["mcp__hollerback__reply"]
+     }
+   }
+   ```
+
+3. Start Claude Code in that directory and approve the `hollerback` server when asked:
+
+   ```bash
+   claude --dangerously-load-development-channels server:hollerback
+   ```
+
+Limits: channels work in interactive sessions only, and messages reach the session only while it is running. Messages that arrive while no session is open stay in the buffer for `get_messages`.
+
+**Approving tool use from your phone.** Set `access.owner` in `config.yaml` to your Signal account ID: the `aci` on your messages in `get_messages`, or the ACI `hollerback pairing list` shows if you paired.
+
+```yaml
+access:
+  owner: "<your aci>"
+```
+
+When Claude Code asks permission for a tool, the channel sends the request to the owner on Signal with a 5-letter code. Reply `yes <code>` or `no <code>`. Only the owner's replies count. The prompt also shows in the terminal, so you can answer in either place. A code you haven't answered within 10 minutes stops working from the phone; the terminal prompt stays.
+
+Claude Code only asks when its permission mode prompts. In `auto`, `acceptEdits` or `bypassPermissions` mode it decides without asking, so nothing reaches your phone. Start it with `--permission-mode default` to be asked:
+
+```bash
+claude --permission-mode default --dangerously-load-development-channels server:hollerback
+```
 
 ### Multi-agent access ("party line")
 

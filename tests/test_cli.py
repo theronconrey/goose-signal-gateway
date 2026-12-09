@@ -174,3 +174,85 @@ def test_doctor_has_no_goosed_checks(tmp_path):
     save_config(cfg, cfg_path)
     labels = " ".join(label.lower() for label, _, _ in _run_doctor(cfg_path))
     assert "goose" not in labels and "acp" not in labels
+
+
+# ── G2.7: setup prints client config that works as printed ───────────────────
+
+import json as _json
+
+
+def run_setup(tmp_path, monkeypatch):
+    import hollerback.cli as cli_mod
+    import httpx
+    monkeypatch.setattr(cli_mod.shutil, "which", lambda name: f"/opt/bin/{name}")
+
+    def no_daemon(*a, **k):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "get", no_daemon)
+    cfg_path = tmp_path / "conf" / "config.yaml"
+    # number, signal-cli host, port, dm policy, home conversation
+    answers = "+10000000000\n\n\npairing\n\n"
+    result = make_runner().invoke(cli, ["--config", str(cfg_path), "setup"], input=answers)
+    assert result.exit_code == 0, result.output
+    from hollerback.config import load_config
+    return result.output, cfg_path, load_config(cfg_path)
+
+
+def json_block(output: str, after: str) -> dict:
+    """The JSON object printed right after the line containing `after`."""
+    lines = output.splitlines()
+    start = next(i for i, ln in enumerate(lines) if after in ln) + 1
+    depth, block = 0, []
+    for ln in lines[start:]:
+        block.append(ln)
+        depth += ln.count("{") - ln.count("}")
+        if depth == 0:
+            break
+    return _json.loads("\n".join(block))
+
+
+def test_setup_prints_channel_config(tmp_path, monkeypatch):
+    out, cfg_path, cfg = run_setup(tmp_path, monkeypatch)
+    server = json_block(out, ".mcp.json")["mcpServers"]["hollerback"]
+    assert server["command"] == "/opt/bin/hollerback"
+    # non-default config path is passed through, as a group option before the subcommand
+    assert server["args"] == ["--config", str(cfg_path.resolve()), "channel"]
+    assert "claude --dangerously-load-development-channels server:hollerback" in out
+    # the relay only fires when Claude Code prompts (G2.5 live run)
+    assert "--permission-mode default" in out and "access.owner" in out
+
+
+def test_setup_prints_channel_config_args_parse(tmp_path, monkeypatch):
+    # the printed args are accepted by the real CLI (help exits before any I/O)
+    out, cfg_path, _ = run_setup(tmp_path, monkeypatch)
+    args = json_block(out, ".mcp.json")["mcpServers"]["hollerback"]["args"]
+    result = make_runner().invoke(cli, args + ["--help"])
+    assert result.exit_code == 0 and "channel" in result.output.lower()
+
+
+def test_setup_prints_channel_config_default_path_has_no_flag(tmp_path, monkeypatch):
+    from hollerback.cli import client_instructions
+    from hollerback.config import DEFAULT_CONFIG_PATH
+    lines = client_instructions(Config(), DEFAULT_CONFIG_PATH, tmp_path / "k.key", "secret")
+    args = json_block("\n".join(lines), ".mcp.json")["mcpServers"]["hollerback"]["args"]
+    assert args == ["channel"]
+
+
+def test_setup_prints_channel_config_clients_work_as_printed(tmp_path, monkeypatch):
+    # G1.6 review: claude mcp add lacked --transport http; Goose's GUI header
+    # field can't expand $(cat ...)
+    out, _, cfg = run_setup(tmp_path, monkeypatch)
+    assert "claude mcp add --transport http hollerback http://127.0.0.1:7322/mcp" in out
+    goose = out[out.index("Goose Desktop"):]
+    goose = goose[:goose.index("To add more agents")]
+    assert "$(" not in goose
+    assert f"Header value: Bearer {cfg.mcp.agents[0].key}" in goose
+
+
+def test_setup_prints_reply_allow_rule(tmp_path, monkeypatch):
+    out, _, _ = run_setup(tmp_path, monkeypatch)
+    settings = json_block(out, ".claude/settings.json")
+    # tool names are mcp__<server>__<tool>; the server is named hollerback above
+    assert settings == {"permissions": {"allow": ["mcp__hollerback__reply"]}}
+    assert "hollerback" in json_block(out, ".mcp.json")["mcpServers"]

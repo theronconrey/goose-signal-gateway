@@ -653,21 +653,68 @@ def setup(ctx):
                       "start it before running hollerback start")
 
     console.print("\n[bold]Setup complete.[/bold]")
-    mcp_url = f"http://{cfg.mcp.host}:{cfg.mcp.port}/mcp"
     console.print(f"\nMCP agent key written to: {key_file}")
-    console.print("\n[bold]Claude CLI setup:[/bold]")
-    console.print(f'    claude mcp add hollerback {mcp_url} \\')
-    console.print(f'      --header "Authorization: Bearer $(cat {key_file})"')
-    console.print("\n[bold]Goose Desktop setup:[/bold]")
-    console.print("    Extensions → Add custom extension → HTTP")
-    console.print(f"    Endpoint: {mcp_url}")
-    console.print(f'    Request Headers: Authorization: Bearer $(cat {key_file})')
-    console.print("\n[dim]To add more agents (party line), add entries under mcp.agents in config.[/dim]")
-    console.print("\nStart the gateway:")
-    console.print("    hollerback start               [dim](foreground)[/dim]")
-    console.print("    hollerback start --detach      [dim](systemd user unit)[/dim]")
-    console.print("\nVerify health:")
-    console.print("    hollerback doctor")
+    # plain text (the JSON has [ ] that rich reads as markup), and no hard
+    # wrapping: a command split by rich would not paste
+    for line in client_instructions(cfg, config_path, key_file, cfg.mcp.agents[0].key):
+        console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+def client_instructions(cfg: Config, config_path: Path, key_file: Path, key: str) -> list[str]:
+    """What setup prints for connecting clients, as copy-paste-ready lines.
+
+    Each block works as printed where it is pasted: shell commands may use
+    $(cat ...), GUI fields get the literal value.
+    """
+    import json
+    import shlex
+    host = "127.0.0.1" if cfg.mcp.host in ("0.0.0.0", "::") else cfg.mcp.host
+    mcp_url = f"http://{host}:{cfg.mcp.port}/mcp"
+    binary = shutil.which("hollerback") or "hollerback"
+    channel_args = ["channel"]
+    if config_path.expanduser().resolve() != DEFAULT_CONFIG_PATH.expanduser().resolve():
+        channel_args = ["--config", str(config_path.expanduser().resolve()), "channel"]
+    mcp_json = {"mcpServers": {"hollerback": {"command": binary, "args": channel_args}}}
+    settings_json = {"permissions": {"allow": ["mcp__hollerback__reply"]}}
+
+    def block(obj):
+        return ["    " + ln for ln in json.dumps(obj, indent=2).splitlines()]
+
+    return [
+        "",
+        "Claude CLI (tools over HTTP):",
+        f"    claude mcp add --transport http hollerback {mcp_url} \\",
+        f'      --header "Authorization: Bearer $(cat {shlex.quote(str(key_file))})"',
+        "",
+        "Claude Code channel (Signal messages pushed into a running session; research preview):",
+        "  1. Add to .mcp.json in your project directory:",
+        *block(mcp_json),
+        "  2. Allow the channel's reply tool in .claude/settings.json, or every reply asks first:",
+        *block(settings_json),
+        "  3. Start Claude Code there (interactive sessions only; hollerback start must be running):",
+        "    claude --dangerously-load-development-channels server:hollerback",
+        "  Approving tool use from your phone: set access.owner in config.yaml to your",
+        "  Signal account ID: the aci on your messages in get_messages, or in",
+        "  hollerback pairing list if you paired.",
+        "  Claude Code only asks when its permission mode prompts; in auto, acceptEdits",
+        "  or bypass mode nothing is sent to your phone (claude --permission-mode default).",
+        "",
+        "Goose Desktop (Extensions -> Add custom extension):",
+        "    Type: Streamable HTTP",
+        f"    Endpoint: {mcp_url}",
+        "    Header name: Authorization",
+        f"    Header value: Bearer {key}",
+        "    (the key is a secret; it is also in " + str(key_file) + ")",
+        "",
+        "To add more agents (party line), add entries under mcp.agents in config.",
+        "",
+        "Start the gateway:",
+        "    hollerback start               (foreground)",
+        "    hollerback start --detach      (systemd user unit)",
+        "",
+        "Verify health:",
+        "    hollerback doctor",
+    ]
 
 
 def main():

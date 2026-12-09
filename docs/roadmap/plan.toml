@@ -27,12 +27,12 @@ context = "docs/roadmap/README.md"
 [[milestone]]
 id = "M0"
 title = "Baseline: toolchain, gate tooling, open PR"
-status = "active"
+status = "done"
 
 [[milestone]]
 id = "M1"
 title = "MCP-only core: remove dead goosed path, harden trust"
-status = "active"
+status = "done"
 
 [[milestone]]
 id = "M2"

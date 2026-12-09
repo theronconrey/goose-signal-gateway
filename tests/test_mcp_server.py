@@ -249,3 +249,75 @@ async def test_ambiguous_number_error_tells_agent_to_use_aci(tmp_path):
     mcp, _ = _server(TrustPolicy("pairing", pairing=PairingStore(path)))
     [r] = await _call(mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"})
     assert "aci" in r["error"] and "aci-A" in r["error"] and "aci-B" in r["error"]
+
+
+# ── G1.3: live status in get_signal_identity ─────────────────────────────────
+
+async def test_identity_live_status_tracks_stream_without_rebuild(tmp_path):
+    from hollerback.signal_client import StreamStatus
+    status = StreamStatus()
+    buffer = MessageBuffer()
+    signal = MagicMock(send=AsyncMock(return_value=1), status=status)
+    mcp = build_mcp_server(signal_account=GATEWAY, trust=TrustPolicy("open"),
+                           signal_client=signal, message_buffer=buffer,
+                           agents=[], host="127.0.0.1", port=7322)
+
+    [before] = await _call(mcp, "get_signal_identity")
+    assert before["signal_connected"] is False and before["last_signal_event_ms"] is None
+
+    status.mark_connected()
+    status.mark_event()
+    await buffer.append("aci-1", "+1111", "hi", 1)
+    [up] = await _call(mcp, "get_signal_identity")
+    assert up["signal_connected"] is True
+    assert isinstance(up["last_signal_event_ms"], int)
+    assert up["buffered_messages"] == 1
+    assert up["dm_policy"] == "open"
+
+    status.mark_disconnected("stream closed")
+    [down] = await _call(mcp, "get_signal_identity")
+    assert down["signal_connected"] is False
+    assert down["last_signal_error"] == "stream closed"
+    assert "goosed_connected" not in down
+
+
+async def test_identity_live_signal_client_updates_status_from_sse():
+    import httpx
+    from hollerback.signal_client import SignalClient
+
+    body = (
+        "event:receive\n"
+        'data:{"envelope":{"sourceUuid":"aci-1","sourceNumber":"+1111","timestamp":5,'
+        '"dataMessage":{"message":"hi"}}}\n\n'
+    )
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=body))
+    client = SignalClient("+10000000000")
+    client._client = httpx.AsyncClient(transport=transport)
+    assert client.status.connected is False
+    seen = [m async for m in client.subscribe()]
+    assert [m.text for m in seen] == ["hi"]
+    assert client.status.last_event_at is not None
+    assert client.status.connected is False   # stream ended
+    await client.close()
+
+
+async def test_identity_live_status_on_error_and_stop():
+    import httpx
+    from hollerback.signal_client import SignalClient
+
+    client = SignalClient("+10000000000")
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    with pytest.raises(httpx.HTTPStatusError):
+        [m async for m in client.subscribe()]
+    assert client.status.connected is False and "503" in client.status.last_error
+
+    body = "event:receive\n" + "".join(
+        f'data:{{"envelope":{{"sourceUuid":"a","timestamp":{i},"dataMessage":{{"message":"m"}}}}}}\n\n'
+        for i in range(3))
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=body)))
+    gen = client.subscribe()
+    await gen.__anext__()
+    assert client.status.connected is True
+    await gen.aclose()  # consumer stops reading (gateway shutdown)
+    assert client.status.connected is False and client.status.last_error == "stopped"
+    await client.close()

@@ -12,6 +12,7 @@ being received." Use subscribe() to stream events instead.
 
 import asyncio
 import json
+import time
 import logging
 from dataclasses import dataclass
 from typing import AsyncIterator
@@ -43,6 +44,26 @@ class IncomingMessage:
     def sender(self) -> str:
         """Human-readable sender: the number if shared, else the ACI."""
         return self.sender_number or self.sender_aci
+
+
+class StreamStatus:
+    """Live state of the signal-cli event stream, read by get_signal_identity."""
+
+    def __init__(self) -> None:
+        self.connected = False
+        self.last_event_at: float | None = None   # time.time() of the last SSE line
+        self.last_error: str | None = None
+
+    def mark_connected(self) -> None:
+        self.connected, self.last_error = True, None
+
+    def mark_event(self) -> None:
+        self.last_event_at = time.time()
+
+    def mark_disconnected(self, error: str | None = None) -> None:
+        self.connected = False
+        if error:
+            self.last_error = error
 
 
 def parse_envelope(env: dict, own_account: str) -> IncomingMessage | None:
@@ -77,6 +98,7 @@ class SignalClient:
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None))
         self._rpc_id = 0
         self.supports_edit: bool | None = None
+        self.status = StreamStatus()
 
     def _next_id(self) -> int:
         self._rpc_id += 1
@@ -176,8 +198,21 @@ class SignalClient:
         Filters to only text messages (dataMessage with non-empty message body).
         Skips receipts, typing indicators, and other envelope types.
         """
+        try:
+            async for msg in self._subscribe():
+                yield msg
+            self.status.mark_disconnected("event stream ended")
+        except (GeneratorExit, asyncio.CancelledError):
+            self.status.mark_disconnected("stopped")
+            raise
+        except BaseException as e:
+            self.status.mark_disconnected(f"{type(e).__name__}: {e}" if str(e) else type(e).__name__)
+            raise
+
+    async def _subscribe(self) -> AsyncIterator[IncomingMessage]:
         async with self._client.stream("GET", self._events_url) as resp:
             resp.raise_for_status()
+            self.status.mark_connected()
             event_type = None
             lines = resp.aiter_lines().__aiter__()
             while True:
@@ -187,6 +222,7 @@ class SignalClient:
                     break
                 except asyncio.TimeoutError:
                     raise TimeoutError("SSE stream idle for 120 seconds — no data received")
+                self.status.mark_event()
                 if line.startswith("event:"):
                     event_type = line[6:].strip()
                 elif line.startswith("data:"):

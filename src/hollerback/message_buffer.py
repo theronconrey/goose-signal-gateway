@@ -43,6 +43,10 @@ class MessageBuffer:
                 key=lambda p: (p[1] or "", p[0]),
             )
 
+    async def count(self) -> int:
+        async with self._lock:
+            return sum(len(q) for q in self._store.values())
+
     async def get(self, phone_number: str | None = None, since: int = 0) -> list[dict]:
         """phone_number filters by sender; it may be a phone number or an ACI."""
         async with self._lock:

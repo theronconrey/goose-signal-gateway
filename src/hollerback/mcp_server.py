@@ -53,6 +53,11 @@ rewrite as prose and resend.\
 class Identity(TypedDict):
     account: str
     mode: str
+    dm_policy: str
+    signal_connected: bool              # signal-cli event stream is open right now
+    last_signal_event_ms: int | None    # last data on the stream (ms since epoch)
+    last_signal_error: str | None       # why the stream last dropped, if it did
+    buffered_messages: int              # inbound messages held for get_messages
 
 
 class Contact(TypedDict):
@@ -166,10 +171,21 @@ def build_mcp_server(
 
         NOTE: 'account' is the gateway's own Signal number — not the owner's.
         To find the owner or other paired humans, call list_signal_contacts.
+
+        The signal_* fields are read live: signal_connected false means new
+        Signal messages are not arriving right now (signal-cli down or
+        reconnecting); last_signal_error says why.
         """
+        status = signal_client.status
+        last = status.last_event_at
         return {
             "account": signal_account,
             "mode": mode,
+            "dm_policy": trust.policy,
+            "signal_connected": status.connected,
+            "last_signal_event_ms": int(last * 1000) if last is not None else None,
+            "last_signal_error": status.last_error,
+            "buffered_messages": await message_buffer.count(),
         }
 
     @mcp.tool()

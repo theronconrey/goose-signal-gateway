@@ -20,6 +20,7 @@ class MessageBuffer:
         self._max_senders = max_senders
         self._subscribers: set[asyncio.Queue] = set()
         self._overflowed: set[int] = set()  # id() of queues that dropped messages
+        self._seq = 0  # arrival order; the /events id and resume point
 
     # ── live subscriptions (the /events stream) ─────────────────────────────
 
@@ -48,7 +49,9 @@ class MessageBuffer:
                     for d in (self._store, self._last_seen, self._numbers):
                         d.pop(oldest, None)
                 self._store[aci] = deque(maxlen=_MAX_PER_CONTACT)
-            entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp}
+            self._seq += 1
+            entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp,
+                     "seq": self._seq}
             self._store[aci].append(entry)
             for q in list(self._subscribers):
                 try:
@@ -74,6 +77,12 @@ class MessageBuffer:
     async def count(self) -> int:
         async with self._lock:
             return sum(len(q) for q in self._store.values())
+
+    async def get_after(self, seq: int) -> list[dict]:
+        """Messages that arrived after `seq`, oldest first (bounded by retention)."""
+        async with self._lock:
+            msgs = [m for q in self._store.values() for m in q if m["seq"] > seq]
+            return sorted(msgs, key=lambda m: m["seq"])
 
     async def get(self, phone_number: str | None = None, since: int = 0) -> list[dict]:
         """phone_number filters by sender; it may be a phone number or an ACI."""

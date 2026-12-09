@@ -71,7 +71,8 @@ class Message(TypedDict):
     phone_number: str | None
     aci: str
     text: str
-    timestamp: int
+    timestamp: int  # sender's clock; not unique, not arrival order
+    seq: int        # arrival order at this gateway; the /events id
 
 
 class SendResult(TypedDict):
@@ -277,9 +278,11 @@ def build_mcp_server(
 
     @mcp.custom_route("/events", methods=["GET"])
     async def inbound_events(request):
-        """Server-sent events: one `message` event per new inbound message from a
-        sender who is trusted when the event is delivered. Requires an agent key
-        (Authorization: Bearer <key>), like the MCP endpoint."""
+        """Server-sent events: one `message` event per inbound message from a
+        sender who is trusted when the event is delivered, with `id:` set to the
+        message's arrival seq. Reconnect with Last-Event-ID (or ?after=) to
+        replay everything after that seq that is still buffered. Requires an
+        agent key (Authorization: Bearer <key>), like the MCP endpoint."""
         from starlette.responses import JSONResponse, StreamingResponse
 
         # same Host/Origin (DNS-rebinding) check FastMCP applies to /mcp
@@ -292,15 +295,38 @@ def build_mcp_server(
         if not token or await token_verifier.verify_token(token) is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
 
+        # resume point: standard SSE Last-Event-ID, or ?after= for simple clients
+        resume = request.headers.get("last-event-id") or request.query_params.get("after") or "0"
+        try:
+            after = int(resume)
+        except ValueError:
+            return JSONResponse({"error": "Last-Event-ID/after must be an integer"}, status_code=400)
+
+        async def trusted_now(m: dict) -> bool:
+            if trust.policy == "open":
+                return True
+            contacts = await _recipients()
+            acis = {c["aci"] for c in contacts if c["aci"]}
+            config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
+            return m["aci"] in acis or m["phone_number"] in config_numbers
+
+        def event(m: dict) -> str:
+            return f"id: {m['seq']}\nevent: message\ndata: {json.dumps(m)}\n\n"
+
         async def stream():
-            q = message_buffer.subscribe()
+            q = message_buffer.subscribe()  # subscribe before replay: nothing falls between
             try:
                 yield ": connected\n\n"
+                last = after
+                for m in await message_buffer.get_after(after):
+                    if await trusted_now(m):
+                        yield event(m)
+                    last = max(last, m["seq"])
                 while True:
                     if q.empty() and message_buffer.overflowed(q):
                         # this client fell 1000 messages behind and missed some:
-                        # say so and end the stream; it should reconnect and
-                        # backfill with get_messages(since=<last id>)
+                        # say so and end the stream; reconnecting with
+                        # Last-Event-ID replays everything after the last id
                         yield "event: overflow\ndata: {}\n\n"
                         return
                     try:
@@ -308,13 +334,12 @@ def build_mcp_server(
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
                         continue
-                    if trust.policy != "open":
-                        contacts = await _recipients()
-                        acis = {c["aci"] for c in contacts if c["aci"]}
-                        config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
-                        if m["aci"] not in acis and m["phone_number"] not in config_numbers:
-                            continue  # no longer trusted
-                    yield f"id: {m['timestamp']}\nevent: message\ndata: {json.dumps(m)}\n\n"
+                    if m["seq"] <= last:
+                        continue  # already sent during replay
+                    last = m["seq"]
+                    if not await trusted_now(m):
+                        continue  # no longer trusted
+                    yield event(m)
             finally:
                 message_buffer.unsubscribe(q)
 

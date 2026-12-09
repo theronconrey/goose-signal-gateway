@@ -160,7 +160,7 @@ async def test_events_carry_an_id_for_backfill(served):
     await asyncio.sleep(0.3)
     await gw._handle(msg(ACI_OK, None, "with id", 42))
     raw = await reader
-    assert "id: 42\nevent: message" in raw
+    assert "id: 1\nevent: message" in raw  # arrival seq, not the sender's timestamp
 
 
 async def test_overflow_is_reported_and_stream_closes(served):
@@ -169,7 +169,8 @@ async def test_overflow_is_reported_and_stream_closes(served):
     await asyncio.sleep(0.3)
     [q] = list(gw._buffer._subscribers)
     for i in range(q.maxsize + 5):                      # outrun the client
-        q.put_nowait({"phone_number": None, "aci": ACI_OK, "text": "x", "timestamp": i}) if not q.full() else None
+        q.put_nowait({"phone_number": None, "aci": ACI_OK, "text": "x", "timestamp": i,
+                      "seq": 10_000 + i}) if not q.full() else None
     await gw._buffer.append(ACI_OK, None, "dropped", 99999)  # the one that overflows
     raw = await reader
     assert raw.rstrip().endswith("event: overflow\ndata: {}")
@@ -222,3 +223,59 @@ async def collect_raw(url, key, timeout):
             except TimeoutError:
                 pass
     return "".join(out)
+
+
+async def collect_raw_headers(url, key, timeout, extra_headers=None, query=""):
+    out = []
+    headers = {"Authorization": f"Bearer {key}", **(extra_headers or {})}
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("GET", url + "/events" + query, headers=headers) as resp:
+            try:
+                async with asyncio.timeout(timeout):
+                    async for chunk in resp.aiter_text():
+                        out.append(chunk)
+            except TimeoutError:
+                pass
+    return "".join(out)
+
+
+def _ids_and_texts(raw):
+    ids, texts = [], []
+    for block in raw.split("\n\n"):
+        lines = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l and not l.startswith(":"))
+        if lines.get("event") == "message":
+            ids.append(int(lines["id"]))
+            texts.append(json.loads(lines["data"])["text"])
+    return ids, texts
+
+
+async def test_resume_with_last_event_id_loses_nothing(served):
+    # G2.2 re-review F5: phone timestamps are out of order and collide across
+    # senders; resuming by arrival seq must still deliver every message
+    gw, url = served
+    await gw._buffer.append(ACI_OK, None, "a", 100)
+    await gw._buffer.append(ACI_OK, None, "b", 104)
+    await gw._buffer.append(ACI_OK, None, "late phone clock", 50)
+    await gw._buffer.append(ACI_OK, None, "same timestamp", 104)
+    raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": "2"})
+    ids, texts = _ids_and_texts(raw)
+    assert texts == ["late phone clock", "same timestamp"] and ids == [3, 4]
+    raw = await collect_raw_headers(url, KEY, 0.8, query="?after=0")
+    assert _ids_and_texts(raw)[1] == ["a", "b", "late phone clock", "same timestamp"]
+
+
+async def test_resume_then_live_has_no_duplicates_or_gaps(served):
+    gw, url = served
+    await gw._buffer.append(ACI_OK, None, "old", 1)
+    reader = asyncio.create_task(collect_raw_headers(url, KEY, 1.5, query="?after=0"))
+    await asyncio.sleep(0.3)
+    await gw._buffer.append(ACI_OK, None, "new", 2)
+    ids, texts = _ids_and_texts(await reader)
+    assert texts == ["old", "new"] and ids == [1, 2]
+
+
+async def test_resume_rejects_non_integer_id(served):
+    _, url = served
+    async with httpx.AsyncClient() as client:
+        r = await client.get(url + "/events?after=abc", headers={"Authorization": f"Bearer {KEY}"})
+    assert r.status_code == 400

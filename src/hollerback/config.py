@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+import httpx
 import yaml
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "hollerback" / "config.yaml"
@@ -49,6 +50,11 @@ def normalize_signal_cli_host(host) -> str:
                 f"daemon.signal_cli_host {host!r} looks like host:port; "
                 f"put the port in daemon.signal_cli_port"
             ) from None
+    # final authority: the host must survive the same URL building the client uses
+    try:
+        httpx.URL(scheme="http", host=h, port=1, path="/")
+    except Exception:
+        raise ValueError(f"daemon.signal_cli_host {host!r} is not a valid hostname or IP address") from None
     return h
 
 

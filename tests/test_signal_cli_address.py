@@ -51,7 +51,10 @@ def test_round_trip_custom_address(tmp_path):
     assert (loaded.daemon.signal_cli_host, loaded.daemon.signal_cli_port) == ("::1", 9123)
 
 
-@pytest.mark.parametrize("host", ["http://box", "box/", "box/api", "box:8080", "a b", "user@box", "box?x"])
+@pytest.mark.parametrize("host", [
+    "http://box", "box/", "box/api", "box:8080", "a b", "user@box", "box?x",
+    "box\0", "bad_\u00ff_\u2603.x",  # F9: pass the cheap checks but httpx rejects them
+])
 def test_invalid_hosts_rejected(host):
     with pytest.raises(ValueError):
         normalize_signal_cli_host(host)
@@ -76,6 +79,13 @@ def test_invalid_ports_rejected(port):
 
 def test_port_string_accepted():
     assert normalize_signal_cli_port("9090") == 9090
+
+
+def test_doctor_never_sees_a_host_httpx_rejects(tmp_path):
+    path = write_raw(tmp_path, {"account": "+15550000000", "signal_cli_host": "box\0"})
+    result = CliRunner().invoke(cli, ["--config", str(path), "doctor"])
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Traceback" not in result.output
 
 
 def test_bad_config_reports_error_instead_of_crashing(tmp_path):

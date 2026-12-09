@@ -214,19 +214,19 @@ def json_block(output: str, after: str) -> dict:
 
 def test_setup_prints_channel_config(tmp_path, monkeypatch):
     out, cfg_path, cfg = run_setup(tmp_path, monkeypatch)
-    server = json_block(out, ".mcp.json")["mcpServers"]["hollerback"]
+    server = json_block(out, ".mcp.json")["mcpServers"]["hollerback-channel"]
     assert server["command"] == "/opt/bin/hollerback"
     # non-default config path is passed through, as a group option before the subcommand
     assert server["args"] == ["--config", str(cfg_path.resolve()), "channel"]
-    assert "claude --dangerously-load-development-channels server:hollerback" in out
-    # the relay only fires when Claude Code prompts (G2.5 live run)
-    assert "--permission-mode default" in out and "access.owner" in out
+    assert ("claude --permission-mode manual --dangerously-load-development-channels "
+            "server:hollerback-channel") in out
+    assert "access.owner" in out
 
 
 def test_setup_prints_channel_config_args_parse(tmp_path, monkeypatch):
     # the printed args are accepted by the real CLI (help exits before any I/O)
     out, cfg_path, _ = run_setup(tmp_path, monkeypatch)
-    args = json_block(out, ".mcp.json")["mcpServers"]["hollerback"]["args"]
+    args = json_block(out, ".mcp.json")["mcpServers"]["hollerback-channel"]["args"]
     result = make_runner().invoke(cli, args + ["--help"])
     assert result.exit_code == 0 and "channel" in result.output.lower()
 
@@ -235,7 +235,7 @@ def test_setup_prints_channel_config_default_path_has_no_flag(tmp_path, monkeypa
     from hollerback.cli import client_instructions
     from hollerback.config import DEFAULT_CONFIG_PATH
     lines = client_instructions(Config(), DEFAULT_CONFIG_PATH, tmp_path / "k.key", "secret")
-    args = json_block("\n".join(lines), ".mcp.json")["mcpServers"]["hollerback"]["args"]
+    args = json_block("\n".join(lines), ".mcp.json")["mcpServers"]["hollerback-channel"]["args"]
     assert args == ["channel"]
 
 
@@ -247,6 +247,7 @@ def test_setup_prints_channel_config_clients_work_as_printed(tmp_path, monkeypat
     goose = out[out.index("Goose Desktop"):]
     goose = goose[:goose.index("To add more agents")]
     assert "$(" not in goose
+    assert "Extension Name: hollerback" in goose
     assert f"Header value: Bearer {cfg.mcp.agents[0].key}" in goose
 
 
@@ -254,5 +255,31 @@ def test_setup_prints_reply_allow_rule(tmp_path, monkeypatch):
     out, _, _ = run_setup(tmp_path, monkeypatch)
     settings = json_block(out, ".claude/settings.json")
     # tool names are mcp__<server>__<tool>; the server is named hollerback above
-    assert settings == {"permissions": {"allow": ["mcp__hollerback__reply"]}}
-    assert "hollerback" in json_block(out, ".mcp.json")["mcpServers"]
+    assert settings == {"permissions": {"allow": ["mcp__hollerback-channel__reply"]}}
+    assert "hollerback-channel" in json_block(out, ".mcp.json")["mcpServers"]
+
+
+def test_setup_prints_channel_config_names_dont_clash(tmp_path, monkeypatch):
+    # G2.7 review F1: a local-scope "hollerback" from claude mcp add would
+    # shadow a project .mcp.json server of the same name
+    import re
+    out, _, _ = run_setup(tmp_path, monkeypatch)
+    http_name = re.search(r"claude mcp add --transport http (\S+) ", out).group(1)
+    channel_names = set(json_block(out, ".mcp.json")["mcpServers"])
+    assert http_name not in channel_names
+    launched = re.search(r"server:(\S+)", out).group(1)
+    assert launched in channel_names
+
+
+def test_setup_prints_channel_config_quotes_key_path(tmp_path, monkeypatch):
+    # the $(cat ...) header expands for a config dir with a space and a quote
+    import subprocess
+    from hollerback.cli import client_instructions
+    key_file = tmp_path / "it's here" / "default.key"
+    key_file.parent.mkdir()
+    key_file.write_text("sekrit")
+    lines = client_instructions(Config(), tmp_path / "c.yaml", key_file, "sekrit")
+    header = next(ln for ln in lines if "--header" in ln).strip()
+    shown = subprocess.run(["bash", "-c", f"printf '%s' {header.split(' ', 1)[1]}"],
+                           capture_output=True, text=True, check=True).stdout
+    assert shown == "Authorization: Bearer sekrit"

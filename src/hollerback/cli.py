@@ -660,6 +660,9 @@ def setup(ctx):
         console.print(line, markup=False, highlight=False, soft_wrap=True)
 
 
+CHANNEL_SERVER = "hollerback-channel"  # .mcp.json name for the stdio channel
+
+
 def client_instructions(cfg: Config, config_path: Path, key_file: Path, key: str) -> list[str]:
     """What setup prints for connecting clients, as copy-paste-ready lines.
 
@@ -674,8 +677,10 @@ def client_instructions(cfg: Config, config_path: Path, key_file: Path, key: str
     channel_args = ["channel"]
     if config_path.expanduser().resolve() != DEFAULT_CONFIG_PATH.expanduser().resolve():
         channel_args = ["--config", str(config_path.expanduser().resolve()), "channel"]
-    mcp_json = {"mcpServers": {"hollerback": {"command": binary, "args": channel_args}}}
-    settings_json = {"permissions": {"allow": ["mcp__hollerback__reply"]}}
+    # its own name: a second "hollerback" (the HTTP server from claude mcp add)
+    # at local scope would shadow it, and the channel would never start
+    mcp_json = {"mcpServers": {CHANNEL_SERVER: {"command": binary, "args": channel_args}}}
+    settings_json = {"permissions": {"allow": [f"mcp__{CHANNEL_SERVER}__reply"]}}
 
     def block(obj):
         return ["    " + ln for ln in json.dumps(obj, indent=2).splitlines()]
@@ -692,14 +697,15 @@ def client_instructions(cfg: Config, config_path: Path, key_file: Path, key: str
         "  2. Allow the channel's reply tool in .claude/settings.json, or every reply asks first:",
         *block(settings_json),
         "  3. Start Claude Code there (interactive sessions only; hollerback start must be running):",
-        "    claude --dangerously-load-development-channels server:hollerback",
+        f"    claude --permission-mode manual --dangerously-load-development-channels server:{CHANNEL_SERVER}",
         "  Approving tool use from your phone: set access.owner in config.yaml to your",
         "  Signal account ID: the aci on your messages in get_messages, or in",
         "  hollerback pairing list if you paired.",
-        "  Claude Code only asks when its permission mode prompts; in auto, acceptEdits",
-        "  or bypass mode nothing is sent to your phone (claude --permission-mode default).",
+        "  Requests reach your phone only when Claude Code would ask you; a mode that",
+        "  approves without asking (such as auto) sends nothing.",
         "",
         "Goose Desktop (Extensions -> Add custom extension):",
+        "    Extension Name: hollerback",
         "    Type: Streamable HTTP",
         f"    Endpoint: {mcp_url}",
         "    Header name: Authorization",

@@ -303,7 +303,7 @@ The tools above wait for an agent to call `get_messages`. The channel pushes mes
    ```json
    {
      "mcpServers": {
-       "hollerback": {
+       "hollerback-channel": {
          "command": "/path/to/hollerback",
          "args": ["channel"]
        }
@@ -318,16 +318,18 @@ The tools above wait for an agent to call `get_messages`. The channel pushes mes
    ```json
    {
      "permissions": {
-       "allow": ["mcp__hollerback__reply"]
+       "allow": ["mcp__hollerback-channel__reply"]
      }
    }
    ```
 
-3. Start Claude Code in that directory and approve the `hollerback` server when asked:
+3. Start Claude Code in that directory and approve the `hollerback-channel` server when asked:
 
    ```bash
-   claude --dangerously-load-development-channels server:hollerback
+   claude --permission-mode manual --dangerously-load-development-channels server:hollerback-channel
    ```
+
+   The channel has its own name so it doesn't clash with a `hollerback` HTTP server added with `claude mcp add`.
 
 Limits: channels work in interactive sessions only, and messages reach the session only while it is running. Messages that arrive while no session is open stay in the buffer for `get_messages`.
 
@@ -340,11 +342,7 @@ access:
 
 When Claude Code asks permission for a tool, the channel sends the request to the owner on Signal with a 5-letter code. Reply `yes <code>` or `no <code>`. Only the owner's replies count. The prompt also shows in the terminal, so you can answer in either place. A code you haven't answered within 10 minutes stops working from the phone; the terminal prompt stays.
 
-Claude Code only asks when its permission mode prompts. In `auto`, `acceptEdits` or `bypassPermissions` mode it decides without asking, so nothing reaches your phone. Start it with `--permission-mode default` to be asked:
-
-```bash
-claude --permission-mode default --dangerously-load-development-channels server:hollerback
-```
+Requests reach your phone only when Claude Code would ask you. A permission mode that approves a tool without asking, such as `auto`, sends nothing; `--permission-mode manual` in the command above makes it ask.
 
 ### Multi-agent access ("party line")
 

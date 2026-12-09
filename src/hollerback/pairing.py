@@ -137,7 +137,11 @@ class PairingStore:
                 expires_at=now + self._ttl,
                 number=number,
             )
-            self._flush()
+            try:
+                self._flush()
+            except Exception:
+                del self._pending[code]  # never hand out a code the operator can't see
+                raise
             return code
 
     def approve(self, code: str) -> str | None:
@@ -384,6 +388,6 @@ PAIRING_MESSAGE_TEMPLATE = (
 )
 
 ALREADY_PENDING_MESSAGE = (
-    "A pairing code was already issued for your number. "
+    "A pairing code was already issued for your account. "
     "Ask the operator to run `hollerback pairing list` to find it."
 )

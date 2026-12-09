@@ -222,6 +222,9 @@ Goose 1.42 removed goosed's REST API, which 0.1.x used to answer Signal messages
 | `dm_policy: allowlist` is enforced. 0.1.x did not enforce it. | Make sure everyone who should reach the gateway is in `allowed_users`. |
 | Pairing approvals are keyed on the Signal account (ACI), not the phone number. | Review your approvals; see the upgrade note under [Pairing](#pairing). |
 | MCP tool fields changed (`aci` added, `goosed_connected` removed). | Update prompts or scripts that read them. See [Available tools](#available-tools). |
+| `list_signal_contacts` lists trusted contacts, not gateway sessions; its `kind` and `session_id` fields are gone. | Use `phone_number`, `aci` and `source`. |
+| An unknown `access.dm_policy` value is a config error. 0.1.x accepted any value. | Use `pairing`, `allowlist` or `open`. |
+| `pairing.json` is rewritten in a new format that 0.1.x can't read. | Back up `pairing.json` before upgrading if you might go back to 0.1.x. |
 | `hollerback doctor` no longer checks goosed. | Run `hollerback doctor` after upgrading. |
 
 Any other `allowed_users` entry is a config error and the gateway won't start; entries match by phone number only. Contacts and messages now carry an `aci`, and `phone_number` can be `null` when someone hides their number. `get_signal_identity` reports the Signal connection instead of goosed. `doctor` now checks that signal-cli is on loopback and lists pairing approvals.

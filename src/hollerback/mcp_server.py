@@ -22,7 +22,7 @@ import logging
 import secrets as _secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings

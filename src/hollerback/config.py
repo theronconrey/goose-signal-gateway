@@ -174,20 +174,9 @@ class PairingConfig:
 
 
 @dataclass
-class SessionsConfig:
-    storage: Path = field(default_factory=lambda: _SHARE / "sessions.json")
-
-
-@dataclass
 class LoggingConfig:
     level: str = "INFO"
     file: Path = field(default_factory=lambda: _STATE / "gateway.log")
-
-
-@dataclass
-class StreamConfig:
-    edit_interval_ms: int = 500
-    edit_char_threshold: int = 80
 
 
 @dataclass
@@ -208,9 +197,7 @@ class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     access: AccessConfig = field(default_factory=AccessConfig)
     pairing: PairingConfig = field(default_factory=PairingConfig)
-    sessions: SessionsConfig = field(default_factory=SessionsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
-    stream: StreamConfig = field(default_factory=StreamConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     signal: SignalConfig = field(default_factory=SignalConfig)
     home_conversation: str | None = None
@@ -244,9 +231,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     _warn_legacy_goosed_keys(raw)
     ac = raw.get("access") or {}
     p = raw.get("pairing") or {}
-    s = raw.get("sessions") or {}
     lo = raw.get("logging") or {}
-    st = raw.get("stream") or {}
     mc = raw.get("mcp") or {}
     sg = raw.get("signal") or {}
 
@@ -273,16 +258,9 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
             code_ttl_minutes=p.get("code_ttl_minutes", 60),
             max_pending=p.get("max_pending", 3),
         ),
-        sessions=SessionsConfig(
-            storage=_path(s.get("storage"), _SHARE / "sessions.json"),
-        ),
         logging=LoggingConfig(
             level=lo.get("level", "INFO"),
             file=_path(lo.get("file"), _STATE / "gateway.log"),
-        ),
-        stream=StreamConfig(
-            edit_interval_ms=st.get("edit_interval_ms", 500),
-            edit_char_threshold=st.get("edit_char_threshold", 80),
         ),
         mcp=McpConfig(
             enabled=mc.get("enabled", True),
@@ -314,14 +292,9 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "code_ttl_minutes": config.pairing.code_ttl_minutes,
             "max_pending": config.pairing.max_pending,
         },
-        "sessions": {"storage": str(config.sessions.storage)},
         "logging": {
             "level": config.logging.level,
             "file": str(config.logging.file),
-        },
-        "stream": {
-            "edit_interval_ms": config.stream.edit_interval_ms,
-            "edit_char_threshold": config.stream.edit_char_threshold,
         },
         "mcp": {
             "enabled": config.mcp.enabled,

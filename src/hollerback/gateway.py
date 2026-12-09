@@ -16,6 +16,7 @@ from .message_buffer import MessageBuffer
 from .pairing import (
     ALREADY_PENDING_MESSAGE,
     PAIRING_MESSAGE_TEMPLATE,
+    PairingFileError,
     PairingStore,
 )
 from .signal_client import IncomingMessage, SignalClient
@@ -23,7 +24,7 @@ from .trust import TrustPolicy
 
 log = logging.getLogger(__name__)
 
-_STATE = Path.home() / ".local" / "share" / "hollerback"
+_STATE = Path.home() / ".local" / "state" / "hollerback"  # same default as config
 DEFAULT_PAIRING_PATH = _STATE / "pairing.json"
 
 
@@ -35,6 +36,7 @@ class Gateway:
         dm_policy: str = "pairing",
         allowed_users: list[str] | None = None,
         code_ttl_minutes: int = 60,
+        max_pending: int = 3,
         home_conversation: str | None = None,
         mcp_enabled: bool = False,
         mcp_host: str = "127.0.0.1",
@@ -53,6 +55,7 @@ class Gateway:
             pairing_store = PairingStore(
                 path=pairing_path,
                 code_ttl=timedelta(minutes=code_ttl_minutes),
+                max_pending=max_pending,
             )
         self._trust = TrustPolicy(dm_policy, allowed_users=allowed_users, pairing=pairing_store)
         self._pairing: PairingStore | None = self._trust.pairing
@@ -190,7 +193,11 @@ class Gateway:
 
             pairing_reply = None
             if not trusted:
-                code = await asyncio.to_thread(self._pairing.request_code, aci, number)
+                try:
+                    code = await asyncio.to_thread(self._pairing.request_code, aci, number)
+                except PairingFileError as e:
+                    log.error("Cannot issue a pairing code for %s: %s", sender, e)
+                    return
                 if code is None:
                     pairing_reply = ALREADY_PENDING_MESSAGE
                 else:
@@ -201,8 +208,11 @@ class Gateway:
                 await self._buffer.append(aci, number, text, msg.timestamp)
 
         # reply to the account, not the number: numbers can be reassigned
-        if pairing_reply is not None:
-            await self._signal.send(aci, pairing_reply)
-            return
-
-        await self._signal.send_read_receipt(aci, [msg.timestamp])
+        try:
+            if pairing_reply is not None:
+                await self._signal.send(aci, pairing_reply)
+            else:
+                await self._signal.send_read_receipt(aci, [msg.timestamp])
+        except Exception as e:
+            log.warning("Could not send %s to %s: %s",
+                        "pairing code" if pairing_reply is not None else "read receipt", sender, e)

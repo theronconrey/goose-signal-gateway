@@ -27,7 +27,6 @@ def build_gateway(tmp_path, dm_policy="open", **kwargs) -> Gateway:
 def mock_signal():
     s = MagicMock()
     s.send = AsyncMock(return_value=1000)
-    s.send_typing = AsyncMock()
     s.send_read_receipt = AsyncMock()
     s.close = AsyncMock()
     return s
@@ -111,7 +110,6 @@ async def test_allowlist_drops_unknown_sender(tmp_path):
     await drive(gw, signal, [msg("+9999", "hello?")])
     signal.send.assert_not_called()
     signal.send_read_receipt.assert_not_called()
-    signal.send_typing.assert_not_called()
     assert await gw._buffer.get() == []
 
 
@@ -223,3 +221,31 @@ async def test_run_loop_exits_when_stopped_during_error_backoff(tmp_path, monkey
     gw._signal.subscribe = failing
     monkeypatch.setattr("hollerback.gateway.asyncio.sleep", no_sleep, raising=False)
     await asyncio.wait_for(gw._run_loop(), 1)
+
+
+# ── M1 gate review follow-ups ────────────────────────────────────────────────
+
+def test_gateway_honours_max_pending(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="pairing", max_pending=7)
+    assert gw._pairing._max_pending == 7
+
+
+async def test_send_failure_is_logged_not_raised(tmp_path, caplog):
+    import logging
+    gw = build_gateway(tmp_path)
+    signal = mock_signal()
+    signal.send_read_receipt = AsyncMock(side_effect=RuntimeError("signal-cli down"))
+    with caplog.at_level(logging.WARNING, logger="hollerback.gateway"):
+        await drive(gw, signal, [msg("+1111", "hi")])  # must not raise
+    assert any("read receipt" in r.getMessage() for r in caplog.records)
+    assert len(await gw._buffer.get()) == 1
+
+
+async def test_unwritable_pairing_file_issues_no_code(tmp_path):
+    from hollerback.pairing import PairingFileError
+    gw = build_gateway(tmp_path, dm_policy="pairing")
+    signal = mock_signal()
+    (tmp_path / "pairing.json").write_text("{broken")  # unreadable at runtime
+    await drive(gw, signal, [msg("+9999", "hi")])       # must not raise
+    signal.send.assert_not_called()                      # no code the operator can't see
+    assert gw._pairing._pending == {}

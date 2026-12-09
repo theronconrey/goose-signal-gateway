@@ -95,6 +95,7 @@ def start(ctx, account, detach, log_level):
         dm_policy=cfg.access.dm_policy,
         allowed_users=cfg.access.allowed_users or None,
         code_ttl_minutes=cfg.pairing.code_ttl_minutes,
+        max_pending=cfg.pairing.max_pending,
         home_conversation=cfg.home_conversation,
         mcp_enabled=cfg.mcp.enabled,
         mcp_host=cfg.mcp.host,

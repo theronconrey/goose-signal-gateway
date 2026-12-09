@@ -20,7 +20,6 @@ def write_config(tmp_path) -> Path:
     cfg.home_conversation = "+10000000000"
     cfg.access.allowed_users = ["+10000000000"]
     cfg.pairing.storage = tmp_path / "pairing.json"
-    cfg.sessions.storage = tmp_path / "sessions.json"
     save_config(cfg, cfg_path)
     return cfg_path
 

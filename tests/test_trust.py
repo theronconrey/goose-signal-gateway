@@ -193,3 +193,12 @@ def test_empty_config_section_loads_with_defaults(tmp_path, section):
     path = tmp_path / "config.yaml"
     path.write_text(f"{section}:\n")
     load_config(path)
+
+
+def test_old_stream_and_sessions_sections_still_load(tmp_path):
+    from hollerback.config import save_config
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"sessions": {"storage": "/x"}, "stream": {"edit_interval_ms": 900}}))
+    save_config(load_config(path), path)
+    raw = yaml.safe_load(path.read_text())
+    assert "sessions" not in raw and "stream" not in raw

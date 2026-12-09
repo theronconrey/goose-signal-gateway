@@ -159,14 +159,13 @@ class AcpStdioBackend:
                 await self._spawn()
             return self._conn, self._exited
 
-    async def _session(self, conn, conversation: str) -> str:
+    async def _session(self, conn, exited: asyncio.Event, conversation: str) -> str:
         sid = self._sessions.get(conversation)
         if sid is None:
             try:
                 sid = (await conn.new_session(cwd=self._cwd)).session_id
             except ConnectionError as e:
-                if self._exited is not None:
-                    self._exited.set()  # the next turn starts a new process
+                exited.set()  # this connection's agent; the next turn starts a new one
                 raise AgentExited("the connection to the agent closed") from e
             self._sessions[conversation] = sid
             self._conversation_of[sid] = conversation
@@ -174,7 +173,7 @@ class AcpStdioBackend:
 
     async def prompt(self, conversation: str, text: str) -> str | None:
         conn, exited = await self._ensure_running()
-        sid = await self._session(conn, conversation)
+        sid = await self._session(conn, exited, conversation)
         chunks: list[str] = []
         self._collecting[sid] = chunks
         turn = asyncio.ensure_future(conn.prompt(

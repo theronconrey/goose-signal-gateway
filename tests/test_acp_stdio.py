@@ -190,6 +190,9 @@ async def test_acp_stdio_agent_restart_after_idle_death(backend):
     "# H\n- a\n- b\n```\ncode\n```\n[t](u)",
     "unterminated ```\n- item\n- item",
     "  - indented\n  - list",
+    "use ````` here",
+    "[[x](y)](z)",
+    "[a](b) and [[c](d)](e) then ```` x",
 ])
 def test_flatten_markdown_output_passes_lint(text):
     # F3: whatever an agent sends, the flattened reply passes the Signal lint
@@ -199,3 +202,14 @@ def test_flatten_markdown_output_passes_lint(text):
 def test_flatten_markdown_keeps_code_text_indented():
     out = flatten_markdown("intro\n```\n# comment\n- dash\n```")
     assert out == "intro\n    # comment\n    - dash"
+
+
+def test_flatten_markdown_output_passes_lint_fuzz():
+    # F4: random mixes of the structures the lint looks for
+    import random
+    rng = random.Random(7)
+    parts = ["`", "``", "```", "````", "[", "]", "(", ")", "x", "u", " ", "\n", "# ", "- ", "* ", "](", "#"]
+    for _ in range(20000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randint(1, 30)))
+        out = flatten_markdown(text)
+        assert detect_structural_markdown(out) is None, (text, out)

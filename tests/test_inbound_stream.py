@@ -160,7 +160,8 @@ async def test_events_carry_an_id_for_backfill(served):
     await asyncio.sleep(0.3)
     await gw._handle(msg(ACI_OK, None, "with id", 42))
     raw = await reader
-    assert "id: 1\nevent: message" in raw  # arrival seq, not the sender's timestamp
+    epoch = gw._buffer.epoch
+    assert f"id: {epoch}-1\nevent: message" in raw  # arrival seq, not the sender's timestamp
 
 
 async def test_overflow_is_reported_and_stream_closes(served):
@@ -244,7 +245,7 @@ def _ids_and_texts(raw):
     for block in raw.split("\n\n"):
         lines = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l and not l.startswith(":"))
         if lines.get("event") == "message":
-            ids.append(int(lines["id"]))
+            ids.append(int(lines["id"].rsplit("-", 1)[1]))
             texts.append(json.loads(lines["data"])["text"])
     return ids, texts
 
@@ -257,7 +258,7 @@ async def test_resume_with_last_event_id_loses_nothing(served):
     await gw._buffer.append(ACI_OK, None, "b", 104)
     await gw._buffer.append(ACI_OK, None, "late phone clock", 50)
     await gw._buffer.append(ACI_OK, None, "same timestamp", 104)
-    raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": "2"})
+    raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": f"{gw._buffer.epoch}-2"})
     ids, texts = _ids_and_texts(raw)
     assert texts == ["late phone clock", "same timestamp"] and ids == [3, 4]
     raw = await collect_raw_headers(url, KEY, 0.8, query="?after=0")
@@ -279,3 +280,38 @@ async def test_resume_rejects_non_integer_id(served):
     async with httpx.AsyncClient() as client:
         r = await client.get(url + "/events?after=abc", headers={"Authorization": f"Bearer {KEY}"})
     assert r.status_code == 400
+
+
+# ── G2.2 round 3: restart detection and live-only default ───────────────────
+
+async def test_fresh_connection_is_live_only(served):
+    gw, url = served
+    await gw._buffer.append(ACI_OK, None, "history", 1)
+    reader = asyncio.create_task(collect_raw_headers(url, KEY, 1.2))
+    await asyncio.sleep(0.3)
+    await gw._buffer.append(ACI_OK, None, "live", 2)
+    assert _ids_and_texts(await reader)[1] == ["live"]
+
+
+async def test_old_epoch_id_after_restart_resets_and_replays(served):
+    # F6: ids from a previous gateway run must not mute new messages
+    gw, url = served
+    for i in range(6):
+        await gw._buffer.append(ACI_OK, None, f"after restart {i}", i)
+    raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": "deadbeef-5"})
+    assert "event: reset" in raw
+    assert _ids_and_texts(raw)[1] == [f"after restart {i}" for i in range(6)]
+
+
+async def test_id_beyond_newest_resets(served):
+    gw, url = served
+    await gw._buffer.append(ACI_OK, None, "only", 1)
+    raw = await collect_raw_headers(url, KEY, 0.8, {"Last-Event-ID": f"{gw._buffer.epoch}-999"})
+    assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["only"]
+    raw = await collect_raw_headers(url, KEY, 0.8, query="?after=999")
+    assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["only"]
+
+
+def test_each_buffer_has_its_own_epoch():
+    from hollerback.message_buffer import MessageBuffer
+    assert MessageBuffer().epoch != MessageBuffer().epoch

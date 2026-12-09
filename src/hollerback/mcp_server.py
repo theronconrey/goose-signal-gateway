@@ -280,9 +280,11 @@ def build_mcp_server(
     async def inbound_events(request):
         """Server-sent events: one `message` event per inbound message from a
         sender who is trusted when the event is delivered, with `id:` set to the
-        message's arrival seq. Reconnect with Last-Event-ID (or ?after=) to
-        replay everything after that seq that is still buffered. Requires an
-        agent key (Authorization: Bearer <key>), like the MCP endpoint."""
+        message's arrival seq as `<epoch>-<seq>`. A fresh connection is live
+        only; reconnect with Last-Event-ID (or ?after=<seq>) to replay what is
+        still buffered after that point. After a gateway restart the stream
+        sends `event: reset` and replays from the start. Requires an agent key
+        (Authorization: Bearer <key>), like the MCP endpoint."""
         from starlette.responses import JSONResponse, StreamingResponse
 
         # same Host/Origin (DNS-rebinding) check FastMCP applies to /mcp
@@ -295,33 +297,56 @@ def build_mcp_server(
         if not token or await token_verifier.verify_token(token) is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
 
-        # resume point: standard SSE Last-Event-ID, or ?after= for simple clients
-        resume = request.headers.get("last-event-id") or request.query_params.get("after") or "0"
-        try:
-            after = int(resume)
-        except ValueError:
-            return JSONResponse({"error": "Last-Event-ID/after must be an integer"}, status_code=400)
+        # Resume point. Default is live-only: a fresh connection gets new
+        # messages, not the whole buffer. Last-Event-ID ("<epoch>-<seq>", what a
+        # reconnecting SSE client sends) or ?after=<seq> replays what is still
+        # buffered after that point. An id from another process (gateway
+        # restart) or beyond the newest seq means "reset": replay from the start.
+        epoch, newest = message_buffer.epoch, message_buffer.last_seq
+        last_event = request.headers.get("last-event-id")
+        after_q = request.query_params.get("after")
+        reset = False
+        if last_event:
+            ev_epoch, _, ev_seq = last_event.partition("-")
+            if ev_epoch != epoch or not ev_seq.isdigit() or int(ev_seq) > newest:
+                after, reset = 0, True
+            else:
+                after = int(ev_seq)
+        elif after_q is not None:
+            if not after_q.isdigit():
+                return JSONResponse({"error": "after must be a non-negative integer"}, status_code=400)
+            after = int(after_q)
+            if after > newest:
+                after, reset = 0, True
+        else:
+            after = newest  # live only
 
-        async def trusted_now(m: dict) -> bool:
+        async def trusted_filter():
+            """Snapshot of who is trusted now: one pairing-store read per batch."""
             if trust.policy == "open":
-                return True
+                return lambda m: True
             contacts = await _recipients()
             acis = {c["aci"] for c in contacts if c["aci"]}
             config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
-            return m["aci"] in acis or m["phone_number"] in config_numbers
+            return lambda m: m["aci"] in acis or m["phone_number"] in config_numbers
 
         def event(m: dict) -> str:
-            return f"id: {m['seq']}\nevent: message\ndata: {json.dumps(m)}\n\n"
+            return f"id: {epoch}-{m['seq']}\nevent: message\ndata: {json.dumps(m)}\n\n"
 
         async def stream():
             q = message_buffer.subscribe()  # subscribe before replay: nothing falls between
             try:
                 yield ": connected\n\n"
+                if reset:
+                    yield "event: reset\ndata: {}\n\n"  # ids restarted; replaying what is buffered
                 last = after
-                for m in await message_buffer.get_after(after):
-                    if await trusted_now(m):
-                        yield event(m)
-                    last = max(last, m["seq"])
+                backlog = await message_buffer.get_after(after)
+                if backlog:
+                    allowed = await trusted_filter()
+                    for m in backlog:
+                        if allowed(m):
+                            yield event(m)
+                        last = max(last, m["seq"])
                 while True:
                     if q.empty() and message_buffer.overflowed(q):
                         # this client fell 1000 messages behind and missed some:
@@ -337,7 +362,7 @@ def build_mcp_server(
                     if m["seq"] <= last:
                         continue  # already sent during replay
                     last = m["seq"]
-                    if not await trusted_now(m):
+                    if not (await trusted_filter())(m):
                         continue  # no longer trusted
                     yield event(m)
             finally:

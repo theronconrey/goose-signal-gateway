@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 import time
 from collections import deque
 
@@ -21,6 +22,12 @@ class MessageBuffer:
         self._subscribers: set[asyncio.Queue] = set()
         self._overflowed: set[int] = set()  # id() of queues that dropped messages
         self._seq = 0  # arrival order; the /events id and resume point
+        # differs per process: an /events id from before a restart is detectable
+        self.epoch = secrets.token_hex(4)
+
+    @property
+    def last_seq(self) -> int:
+        return self._seq
 
     # ── live subscriptions (the /events stream) ─────────────────────────────
 

@@ -42,6 +42,15 @@ class TrustPolicy:
                 log.info("Removed %d pairing approval(s) duplicated in access.allowed_users "
                          "(trusted via config instead): %s", len(removed), ", ".join(removed))
 
+    def contacts(self) -> list[tuple[str, str]]:
+        """Trusted people an agent may message, as (number, source) pairs with
+        source "config" or "pairing". Under open, this is only the config
+        allowlist; callers add senders who have written in."""
+        out = [(n, "config") for n in sorted(self._allowed)]
+        if self.pairing is not None:
+            out += [(n, "pairing") for n in self.pairing.list_approved() if n not in self._allowed]
+        return out
+
     @property
     def allowed_users(self) -> frozenset[str]:
         return self._allowed

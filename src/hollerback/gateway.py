@@ -171,7 +171,7 @@ class Gateway:
         from .mcp_server import build_mcp_server
         mcp = build_mcp_server(
             signal_account=self._signal_account,
-            session_map=self._sessions,
+            trust=self._trust,
             signal_client=self._signal,
             message_buffer=self._buffer,
             agents=[(a.name, a.key) for a in agents],

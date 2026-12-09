@@ -56,8 +56,7 @@ class Identity(TypedDict):
 
 class Contact(TypedDict):
     phone_number: str
-    kind: str
-    session_id: str
+    source: str  # "config" (access.allowed_users), "pairing", or "inbound" (open policy)
 
 
 class Message(TypedDict):
@@ -88,7 +87,7 @@ class MultiKeyTokenVerifier:
 
 def build_mcp_server(
     signal_account: str,
-    session_map,
+    trust,
     signal_client,
     message_buffer,
     agents: list[tuple[str, str]],
@@ -101,7 +100,7 @@ def build_mcp_server(
     Build and return a configured FastMCP instance.
 
     signal_account:   the gateway's Signal phone number
-    session_map:      SessionMap instance (live, already loaded)
+    trust:            TrustPolicy deciding who agents may list and message
     signal_client:    SignalClient instance (live)
     message_buffer:   MessageBuffer instance (live)
     agents:           list of (name, key) tuples; empty disables auth
@@ -135,6 +134,14 @@ def build_mcp_server(
         token_verifier=token_verifier,
     )
 
+    async def _recipients() -> list[tuple[str, str]]:
+        """Evaluated per call, so pairing approvals and revokes apply live."""
+        out = trust.contacts()
+        if trust.policy == "open":
+            known = {n for n, _ in out}
+            out += [(n, "inbound") for n in await message_buffer.senders() if n not in known]
+        return [(n, src) for n, src in out if n != signal_account]
+
     @mcp.tool()
     async def get_signal_identity() -> Identity:
         """
@@ -152,22 +159,16 @@ def build_mcp_server(
     @mcp.tool()
     async def list_signal_contacts() -> list[Contact]:
         """
-        List humans who have paired with this gateway and can receive messages.
+        List the trusted people this gateway may message.
 
         These are the only valid recipients for send_signal_message. Call this
         first to discover phone numbers — do not guess or infer them from other
-        sources. The gateway owner will appear here after pairing.
+        sources. source is "config" (listed by the gateway owner), "pairing"
+        (approved via a pairing code) or, only under the open policy,
+        "inbound" (has messaged the gateway recently). The gateway owner
+        appears here once listed or paired.
         """
-        from .session_map import ConversationKey
-        raw = await session_map.all()
-        return [
-            {
-                "phone_number": ConversationKey.from_str(k).identifier,
-                "kind": ConversationKey.from_str(k).kind,
-                "session_id": v,
-            }
-            for k, v in raw.items()
-        ]
+        return [{"phone_number": n, "source": src} for n, src in await _recipients()]
 
     @mcp.tool()
     async def get_messages(phone_number: str | None = None, since: int = 0) -> list[Message]:
@@ -186,20 +187,17 @@ def build_mcp_server(
 
     @mcp.tool(description=send_description)
     async def send_signal_message(phone_number: str, message: str) -> SendResult:
-        from .session_map import ConversationKey
-
         lint_error = detect_structural_markdown(message)
         if lint_error is not None:
             log.info("MCP send_signal_message rejected: %s", lint_error)
             return {"success": False, "error": lint_error}
 
-        key = ConversationKey(kind="dm", identifier=phone_number)
-        session_id = await session_map.get(key)
-        if session_id is None:
+        if phone_number not in {n for n, _ in await _recipients()}:
+            log.info("MCP send_signal_message refused: %s is not a trusted contact", phone_number)
             return {
                 "success": False,
                 "error": (
-                    f"{phone_number} has not initiated a conversation through this gateway. "
+                    f"{phone_number} is not a trusted contact of this gateway. "
                     "Use list_signal_contacts to see valid recipients."
                 ),
             }

@@ -17,6 +17,10 @@ class MessageBuffer:
                 {"phone_number": phone_number, "text": text, "timestamp": timestamp}
             )
 
+    async def senders(self) -> list[str]:
+        async with self._lock:
+            return sorted(n for n, q in self._store.items() if q)
+
     async def get(self, phone_number: str | None = None, since: int = 0) -> list[dict]:
         async with self._lock:
             if phone_number is not None:

@@ -68,7 +68,7 @@ def _server(trust, buffer=None, signal=None):
         trust=trust,
         signal_client=signal,
         message_buffer=buffer or MessageBuffer(),
-        agents=[],
+        agents=[("test", "test-key")],
         host="127.0.0.1",
         port=7322,
     )
@@ -260,7 +260,7 @@ async def test_identity_live_status_tracks_stream_without_rebuild(tmp_path):
     signal = MagicMock(send=AsyncMock(return_value=1), status=status)
     mcp = build_mcp_server(signal_account=GATEWAY, trust=TrustPolicy("open"),
                            signal_client=signal, message_buffer=buffer,
-                           agents=[], host="127.0.0.1", port=7322)
+                           agents=[("test", "test-key")], host="127.0.0.1", port=7322)
 
     [before] = await _call(mcp, "get_signal_identity")
     assert before["signal_connected"] is False and before["last_signal_event_ms"] is None
@@ -369,7 +369,7 @@ async def test_all_tool_outputs_match_declared_schemas(tmp_path):
     from hollerback.signal_client import StreamStatus
     signal = MagicMock(send=AsyncMock(return_value=1), status=StreamStatus())
     mcp = build_mcp_server(signal_account=GATEWAY, trust=trust, signal_client=signal,
-                           message_buffer=buffer, agents=[], host="127.0.0.1", port=7322)
+                           message_buffer=buffer, agents=[("test", "test-key")], host="127.0.0.1", port=7322)
     schemas = {t.name: t.outputSchema for t in await mcp.list_tools()}
     calls = [
         ("get_signal_identity", {}),
@@ -385,14 +385,14 @@ async def test_all_tool_outputs_match_declared_schemas(tmp_path):
     amb.write_text(_json.dumps({"approved": [{"aci": "aci-A", "number": "+3333"},
                                              {"aci": "aci-B", "number": "+3333"}], "pending": []}))
     amb_mcp = build_mcp_server(signal_account=GATEWAY, trust=TrustPolicy("pairing", pairing=PairingStore(amb)),
-                               signal_client=signal, message_buffer=buffer, agents=[],
+                               signal_client=signal, message_buffer=buffer, agents=[("test", "test-key")],
                                host="127.0.0.1", port=7322)
     # signal-cli failure on send, and the open policy
     failing = MagicMock(send=AsyncMock(side_effect=RuntimeError("boom")), status=StreamStatus())
     fail_mcp = build_mcp_server(signal_account=GATEWAY, trust=trust, signal_client=failing,
-                                message_buffer=buffer, agents=[], host="127.0.0.1", port=7322)
+                                message_buffer=buffer, agents=[("test", "test-key")], host="127.0.0.1", port=7322)
     open_mcp = build_mcp_server(signal_account=GATEWAY, trust=TrustPolicy("open"), signal_client=signal,
-                                message_buffer=buffer, agents=[], host="127.0.0.1", port=7322)
+                                message_buffer=buffer, agents=[("test", "test-key")], host="127.0.0.1", port=7322)
     extra = [
         (amb_mcp, "send_signal_message", {"phone_number": "+3333", "message": "hi"}),
         (fail_mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"}),

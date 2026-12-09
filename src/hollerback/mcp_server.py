@@ -18,6 +18,7 @@ Goose Desktop setup:
 """
 
 import asyncio
+import json
 import logging
 import secrets as _secrets
 from collections.abc import AsyncIterator
@@ -116,6 +117,9 @@ def build_mcp_server(
     style_prompt:     optional extra style guidance appended to the
                       send_signal_message tool description (always in context)
     """
+    if not agents:
+        raise ValueError(
+            "mcp.agents is empty: refusing to run the MCP server without authentication")
     mode = "single" if len(agents) == 1 else "multi"
 
     @asynccontextmanager
@@ -265,5 +269,40 @@ def build_mcp_server(
         except Exception as e:
             log.error("MCP send_signal_message failed: %s", e)
             return {"success": False, "error": str(e)}
+
+    @mcp.custom_route("/events", methods=["GET"])
+    async def inbound_events(request):
+        """Server-sent events: one `message` event per new inbound message from a
+        sender who is trusted when the event is delivered. Requires an agent key
+        (Authorization: Bearer <key>), like the MCP endpoint."""
+        from starlette.responses import JSONResponse, StreamingResponse
+
+        auth = request.headers.get("authorization", "")
+        token = auth[7:] if auth.lower().startswith("bearer ") else ""
+        if not token or await token_verifier.verify_token(token) is None:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+        async def stream():
+            q = message_buffer.subscribe()
+            try:
+                yield ": connected\n\n"
+                while True:
+                    try:
+                        m = await asyncio.wait_for(q.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    if trust.policy != "open":
+                        contacts = await _recipients()
+                        acis = {c["aci"] for c in contacts if c["aci"]}
+                        config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
+                        if m["aci"] not in acis and m["phone_number"] not in config_numbers:
+                            continue  # no longer trusted
+                    yield f"event: message\ndata: {json.dumps(m)}\n\n"
+            finally:
+                message_buffer.unsubscribe(q)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
 
     return mcp

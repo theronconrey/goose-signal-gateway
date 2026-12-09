@@ -46,6 +46,11 @@ class Gateway:
         signal_cli_host: str = "127.0.0.1",
         signal_cli_port: int = 8080,
     ):
+        if mcp_enabled and not mcp_agents:
+            raise ValueError(
+                "MCP is enabled but mcp.agents is empty, so the MCP server would run without "
+                "authentication. Add an agent key under mcp.agents (hollerback setup creates "
+                "one) or set mcp.enabled to false.")
         self._signal_account = signal_account
         self._home_conversation = home_conversation
 

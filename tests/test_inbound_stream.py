@@ -1,0 +1,152 @@
+"""G2.2: MCP requires an agent key; authenticated SSE stream of trusted inbound messages."""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+import uvicorn
+
+from hollerback.gateway import Gateway
+from hollerback.mcp_server import build_mcp_server
+from hollerback.pairing import PairingStore
+from hollerback.signal_client import IncomingMessage, StreamStatus
+
+KEY = "test-agent-key-0123456789"
+ACI_OK = "11111111-1111-4111-8111-111111111111"
+ACI_STRANGER = "22222222-2222-4222-8222-222222222222"
+
+
+class Agent:
+    def __init__(self, name, key):
+        self.name, self.key = name, key
+
+
+def msg(aci, number, text, ts):
+    return IncomingMessage(sender_aci=aci, sender_number=number, text=text, timestamp=ts)
+
+
+# ── MCP refuses to run without authentication ────────────────────────────────
+
+def test_mcp_refuses_no_agents_in_build():
+    with pytest.raises(ValueError, match="mcp.agents"):
+        build_mcp_server(signal_account="+10000000000", trust=MagicMock(), signal_client=MagicMock(),
+                         message_buffer=MagicMock(), agents=[], host="127.0.0.1", port=7322)
+
+
+def test_mcp_refuses_no_agents_in_gateway(tmp_path):
+    with pytest.raises(ValueError, match="mcp.agents"):
+        Gateway(signal_account="+10000000000", pairing_path=tmp_path / "p.json",
+                mcp_enabled=True, mcp_agents=[])
+
+
+def test_mcp_refuses_no_agents_at_cli_start(tmp_path):
+    from click.testing import CliRunner
+    from hollerback.cli import cli
+    from hollerback.config import Config, save_config
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    cfg.mcp.enabled = True
+    cfg.mcp.agents = []
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    result = CliRunner().invoke(cli, ["--config", str(path), "start"])
+    assert result.exit_code == 1
+    assert "mcp.agents" in result.output
+
+
+def test_gateway_without_mcp_needs_no_agents(tmp_path):
+    Gateway(signal_account="+10000000000", pairing_path=tmp_path / "p.json", mcp_enabled=False)
+
+
+# ── stream fixture: a real server on a random port ──────────────────────────
+
+@pytest.fixture
+async def served(tmp_path):
+    gw = Gateway(signal_account="+10000000000", pairing_path=tmp_path / "pairing.json",
+                 dm_policy="pairing", mcp_enabled=True, mcp_agents=[Agent("t", KEY)])
+    gw._pairing.approve(gw._pairing.request_code(ACI_OK, None))
+    signal = MagicMock(send=AsyncMock(return_value=1), send_read_receipt=AsyncMock(),
+                       status=StreamStatus())
+    gw._signal = signal
+    mcp = build_mcp_server(signal_account="+10000000000", trust=gw._trust, signal_client=signal,
+                           message_buffer=gw._buffer, agents=[("t", KEY)], host="127.0.0.1", port=0)
+    server = uvicorn.Server(uvicorn.Config(mcp.streamable_http_app(), host="127.0.0.1", port=0,
+                                           log_level="warning"))
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    yield gw, f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    await asyncio.wait_for(task, 5)
+
+
+async def collect(url, key, n, timeout=2.0):
+    """Open the stream, return (status, first n message events or as many as arrive)."""
+    events = []
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("GET", url + "/events", headers=headers) as resp:
+            if resp.status_code != 200:
+                return resp.status_code, events
+            lines = resp.aiter_lines()
+            try:
+                async with asyncio.timeout(timeout):
+                    event = None
+                    async for line in lines:
+                        if line.startswith("event:"):
+                            event = line[6:].strip()
+                        elif line.startswith("data:") and event == "message":
+                            events.append(json.loads(line[5:]))
+                            if len(events) >= n:
+                                break
+            except TimeoutError:
+                pass
+            return resp.status_code, events
+
+
+# ── auth ──────────────────────────────────────────────────────────────────────
+
+async def test_inbound_stream_requires_auth(served):
+    _, url = served
+    assert (await collect(url, None, 0, 0.2))[0] == 401
+    assert (await collect(url, "wrong-key", 0, 0.2))[0] == 401
+    assert (await collect(url, KEY[:-1], 0, 0.2))[0] == 401
+    status, _ = await collect(url, KEY, 0, 0.2)
+    assert status == 200
+
+
+# ── content: trusted senders only ───────────────────────────────────────────
+
+async def test_inbound_stream_trusted_only(served):
+    gw, url = served
+    reader = asyncio.create_task(collect(url, KEY, 2, timeout=3))
+    await asyncio.sleep(0.3)  # let the subscription attach
+    await gw._handle(msg(ACI_STRANGER, None, "from a stranger", 1))   # untrusted: pairing code
+    await gw._handle(msg(ACI_OK, None, "first trusted", 2))
+    await gw._handle(msg(ACI_OK, None, "second trusted", 3))
+    status, events = await reader
+    assert status == 200
+    assert [e["text"] for e in events] == ["first trusted", "second trusted"]
+    assert all(e["aci"] == ACI_OK for e in events)
+
+
+async def test_inbound_stream_trusted_only_after_revoke(served):
+    # revoked between buffering and delivery: withheld, like get_messages
+    gw, url = served
+    reader = asyncio.create_task(collect(url, KEY, 1, timeout=1.5))
+    await asyncio.sleep(0.3)
+    gw._pairing.revoke_approval(ACI_OK)
+    await gw._buffer.append(ACI_OK, None, "after revoke", 9)
+    status, events = await reader
+    assert status == 200 and events == []
+
+
+async def test_inbound_stream_unsubscribes_on_disconnect(served):
+    gw, url = served
+    await collect(url, KEY, 0, 0.3)
+    await asyncio.sleep(0.2)
+    assert gw._buffer.subscriber_count() == 0

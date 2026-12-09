@@ -18,6 +18,21 @@ class MessageBuffer:
         self._last_seen: dict[str, float] = {}   # aci -> time.time() of last append
         self._numbers: dict[str, str | None] = {}  # aci -> last number seen
         self._max_senders = max_senders
+        self._subscribers: set[asyncio.Queue] = set()
+
+    # ── live subscriptions (the /events stream) ─────────────────────────────
+
+    def subscribe(self, maxsize: int = 1000) -> asyncio.Queue:
+        """New messages are also put on the returned queue until unsubscribe()."""
+        q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        self._subscribers.discard(q)
+
+    def subscriber_count(self) -> int:
+        return len(self._subscribers)
 
     async def append(self, aci: str, number: str | None, text: str, timestamp: int) -> None:
         async with self._lock:
@@ -27,9 +42,13 @@ class MessageBuffer:
                     for d in (self._store, self._last_seen, self._numbers):
                         d.pop(oldest, None)
                 self._store[aci] = deque(maxlen=_MAX_PER_CONTACT)
-            self._store[aci].append(
-                {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp}
-            )
+            entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp}
+            self._store[aci].append(entry)
+            for q in self._subscribers:
+                try:
+                    q.put_nowait(dict(entry))
+                except asyncio.QueueFull:
+                    pass  # a stalled subscriber misses messages; get_messages still has them
             self._last_seen[aci] = time.time()
             self._numbers[aci] = number
 

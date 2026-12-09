@@ -60,6 +60,27 @@ def version():
 
 # ── start ─────────────────────────────────────────────────────────────────────
 
+def _build_gateway(cfg: Config, acct: str):
+    from .gateway import Gateway
+
+    return Gateway(
+        signal_account=acct,
+        pairing_path=cfg.pairing.storage,
+        dm_policy=cfg.access.dm_policy,
+        allowed_users=cfg.access.allowed_users or None,
+        code_ttl_minutes=cfg.pairing.code_ttl_minutes,
+        max_pending=cfg.pairing.max_pending,
+        home_conversation=cfg.home_conversation,
+        mcp_enabled=cfg.mcp.enabled,
+        mcp_host=cfg.mcp.host,
+        mcp_port=cfg.mcp.port,
+        mcp_agents=cfg.mcp.agents,
+        mcp_style_prompt=cfg.signal.style_prompt,
+        signal_cli_host=cfg.daemon.signal_cli_host,
+        signal_cli_port=cfg.daemon.signal_cli_port,
+    )
+
+
 @cli.command()
 @click.option("--account", default=None, help="Signal account (overrides config).")
 @click.option("--detach", is_flag=True, help="Install and start systemd user unit.")
@@ -87,24 +108,11 @@ def start(ctx, account, detach, log_level):
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
-    from .gateway import Gateway
-
-    gw = Gateway(
-        signal_account=acct,
-        pairing_path=cfg.pairing.storage,
-        dm_policy=cfg.access.dm_policy,
-        allowed_users=cfg.access.allowed_users or None,
-        code_ttl_minutes=cfg.pairing.code_ttl_minutes,
-        max_pending=cfg.pairing.max_pending,
-        home_conversation=cfg.home_conversation,
-        mcp_enabled=cfg.mcp.enabled,
-        mcp_host=cfg.mcp.host,
-        mcp_port=cfg.mcp.port,
-        mcp_agents=cfg.mcp.agents,
-        mcp_style_prompt=cfg.signal.style_prompt,
-        signal_cli_host=cfg.daemon.signal_cli_host,
-        signal_cli_port=cfg.daemon.signal_cli_port,
-    )
+    try:
+        gw = _build_gateway(cfg, acct)
+    except ValueError as e:
+        err_console.print(f"[red]Cannot start:[/red] {e}")
+        sys.exit(1)
 
     loop = asyncio.new_event_loop()
 

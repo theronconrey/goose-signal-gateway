@@ -92,7 +92,8 @@ class Gateway:
         self._signal_cli_port = signal_cli_port
 
         # optional: an agent answers trusted messages (M3); None leaves that to MCP clients
-        self._router = AgentRouter(agent_backend, self._send_agent_reply, agent_busy) \
+        self._router = AgentRouter(agent_backend, self._send_agent_reply, agent_busy,
+                                   is_allowed=self._agent_sender_trusted) \
             if agent_backend is not None else None
         self._agent_numbers: dict[str, str | None] = {}  # aci -> number, for the trust re-check
 
@@ -312,16 +313,16 @@ class Gateway:
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
 
 
-    async def _send_agent_reply(self, aci: str, text: str) -> None:
-        # the sender may have been revoked while the agent was working
+    async def _agent_sender_trusted(self, aci: str) -> bool:
+        # asked before each agent turn and each reply: the sender may have been
+        # revoked while messages were queued or the agent was working
         try:
-            trusted = await asyncio.to_thread(self._trust.is_trusted, aci, self._agent_numbers.get(aci))
+            return await asyncio.to_thread(self._trust.is_trusted, aci, self._agent_numbers.get(aci))
         except (PairingFileError, OSError) as e:
-            log.error("Trust check failed for %s, not sending the agent reply: %s", aci, e)
-            return
-        if not trusted:
-            log.info("Not sending agent reply to %s: no longer trusted", aci)
-            return
+            log.error("Trust check failed for %s, treating as untrusted: %s", aci, e)
+            return False
+
+    async def _send_agent_reply(self, aci: str, text: str) -> None:
         await self._signal.send(aci, text)
 
 

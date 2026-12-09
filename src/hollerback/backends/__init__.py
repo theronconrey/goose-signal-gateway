@@ -33,13 +33,17 @@ class AgentBackend(Protocol):
     async def prompt(self, conversation: str, text: str) -> str | None:
         """Run one turn in the conversation's session (opened on first use) and
         return the reply text, or None when the turn was cancelled or produced
-        nothing to send."""
+        nothing to send. The router runs it as its own task and may cancel that
+        task (shutdown, or a turn that ignored cancel()); clean up and re-raise."""
 
     async def cancel(self, conversation: str) -> None:
-        """Cancel the conversation's running turn, if any; its prompt() returns None."""
+        """Cancel the conversation's running turn, if any; its prompt() then
+        returns None. The router calls this only while that turn is running and
+        waits for it to end before starting the conversation's next turn."""
 
     async def close(self) -> None:
-        """Stop the agent. Safe to call more than once."""
+        """Stop the agent. Safe to call more than once, and without start()
+        having run or succeeded."""
 
 
 def build_backend(name: str, ask_permission: PermissionCallback | None = None) -> AgentBackend | None:

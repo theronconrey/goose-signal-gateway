@@ -45,6 +45,9 @@ class FakeBackend:
         self.cancels: list[str] = []
         self.gates: dict[tuple[str, str], asyncio.Event] = {}
         self.fail_on: set[str] = set()
+        self.cancel_from_inside: set[str] = set()
+        self.cancel_delay = 0.0  # a real cancel is a network write
+        self.events: list[str] = []
         self._running: dict[str, asyncio.Event] = {}
 
     async def start(self):
@@ -54,6 +57,8 @@ class FakeBackend:
         self.prompts.append((conversation, text))
         if text in self.fail_on:
             raise RuntimeError("agent exploded")
+        if text in self.cancel_from_inside:
+            raise asyncio.CancelledError()  # e.g. the SDK dropping a request on disconnect
         cancelled = asyncio.Event()
         self._running[conversation] = cancelled
         try:
@@ -74,11 +79,15 @@ class FakeBackend:
 
     async def cancel(self, conversation):
         self.cancels.append(conversation)
+        self.events.append(f"cancel:{conversation}")
+        if self.cancel_delay:
+            await asyncio.sleep(self.cancel_delay)
         if conversation in self._running:
             self._running[conversation].set()
 
     async def close(self):
         self.closed = True
+        self.events.append("close")
 
 
 async def until(cond, timeout=2.0):
@@ -295,3 +304,109 @@ def test_backend_imports_stay_in_backends_package():
                  and any(line.strip().startswith(("import acp", "from acp"))
                          for line in p.read_text().splitlines())]
     assert offenders == []
+
+
+# ── G3.1 review follow-ups ───────────────────────────────────────────────────
+
+async def test_backend_one_turn_per_conversation_late_cancel_spares_next_turn():
+    # F1: the first turn finishes just as a newer message arrives, and the
+    # agent's cancel takes a moment to land. The newer message must still be
+    # answered: a cancel may only ever hit the turn it was meant for. Driven
+    # through the router directly: the gateway's trust check would yield
+    # long enough for the first turn to finish before the submit.
+    fake = FakeBackend(hold=True)
+    fake.cancel_delay = 0.02
+    replies = []
+
+    async def send(conv, text):
+        replies.append(text)
+
+    router = AgentRouter(fake, send, busy="cancel")
+    router.submit("c", "first")
+    await until(lambda: fake.prompts)
+    fake.release("c", "first")   # first finishes on its own...
+    router.submit("c", "second")  # ...as second arrives, before the worker resumes
+    await until(lambda: ("c", "second") in fake.prompts)
+    await asyncio.sleep(0.05)  # longer than the cancel takes to land
+    fake.release("c", "second")
+    await until(lambda: "echo: second" in replies)
+    await router.stop()
+
+
+async def test_backend_one_turn_per_conversation_cancel_waits_for_turn_end(tmp_path):
+    # F1: the next turn starts only after the cancelled one has returned
+    fake = FakeBackend(hold=True)
+    fake.cancel_delay = 0.02
+    gw = gateway(tmp_path, fake, agent_busy="cancel")
+    a = aci("+1111")
+    await gw._handle(msg("+1111", "first", ts=1))
+    await until(lambda: fake.prompts)
+    await gw._handle(msg("+1111", "second", ts=2))
+    await gw._handle(msg("+1111", "third", ts=3))  # replaces the queued second
+    await until(lambda: (a, "third") in fake.prompts)
+    assert fake.prompts == [(a, "first"), (a, "third")]
+    assert fake.cancels == [a]
+    fake.release(a, "third")
+    await until(lambda: sent(gw))
+    await asyncio.sleep(0.03)
+    assert sent(gw) == [(a, "echo: third")]
+
+
+async def test_backend_one_turn_per_conversation_survives_cancel_from_backend(tmp_path):
+    # F2: a CancelledError out of prompt() must not wedge the conversation
+    fake = FakeBackend()
+    fake.cancel_from_inside.add("dropped")
+    gw = gateway(tmp_path, fake)
+    a = aci("+1111")
+    await gw._handle(msg("+1111", "dropped", ts=1))
+    await until(lambda: sent(gw))
+    await gw._handle(msg("+1111", "again", ts=2))
+    await until(lambda: len(sent(gw)) == 2)
+    assert sent(gw) == [(a, AGENT_ERROR_REPLY), (a, "echo: again")]
+
+
+async def test_backend_fake_roundtrip_revoked_sender_queued_messages_never_run(tmp_path):
+    # F3: messages queued before a revocation never reach the agent
+    fake = FakeBackend(hold=True)
+    gw = gateway(tmp_path, fake, dm_policy="pairing")
+    a = aci("+1111")
+    gw._pairing.approve(gw._pairing.request_code(a, "+1111"))
+    await gw._handle(msg("+1111", "first", ts=1))
+    await gw._handle(msg("+1111", "delete my files", ts=2))
+    await until(lambda: fake.prompts)
+    gw._pairing.revoke_approval(a)
+    fake.release(a, "first")
+    await until(lambda: gw._router._conversations[a].worker is None)
+    assert fake.prompts == [(a, "first")]
+    assert sent(gw) == []
+
+
+async def test_backend_fake_roundtrip_stop_cancels_at_agent_before_close():
+    # F4: shutdown tells the agent to stop the running turn, then closes it
+    fake = FakeBackend(hold=True)
+    router = AgentRouter(fake, AsyncMock())
+    router.submit("c", "long job")
+    router.submit("c", "queued")
+    await until(lambda: fake.prompts)
+    await asyncio.wait_for(router.stop(), 2)
+    assert fake.events == ["cancel:c", "close"]
+    assert fake.prompts == [("c", "long job")]  # the queued one is dropped
+
+
+async def test_backend_fake_roundtrip_close_without_start():
+    # F4: close() runs even if start() never did; the router doesn't guard it
+    fake = FakeBackend()
+    router = AgentRouter(fake, AsyncMock())
+    await router.stop()
+    assert fake.closed and not fake.started
+
+
+@pytest.mark.parametrize("with_backend", [False, True])
+async def test_backend_none_unchanged_events_stream_source(tmp_path, with_backend):
+    # F5: /events and the MCP tools read the MessageBuffer; it gets every
+    # trusted message whether or not an agent backend is configured
+    gw = gateway(tmp_path, FakeBackend() if with_backend else None)
+    q = gw._buffer.subscribe()
+    await gw._handle(msg("+1111", "hello"))
+    item = await asyncio.wait_for(q.get(), 1)
+    assert item["text"] == "hello" and item["aci"] == aci("+1111")

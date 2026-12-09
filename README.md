@@ -75,7 +75,7 @@ One phone, two use cases. They share the pairing roster, the contact pool, and t
 Signal (phone)
       │
       ▼
-signal-cli daemon (HTTP, 127.0.0.1:8080)
+signal-cli daemon (HTTP, default 127.0.0.1:8080)
       │  SSE event stream
       ▼
 hollerback                          ← this repo
@@ -142,6 +142,20 @@ signal-cli --account +1XXXXXXXXXX verify <code>
 ```bash
 signal-cli --account +1XXXXXXXXXX daemon --http 127.0.0.1:8080
 ```
+
+hollerback expects signal-cli at `127.0.0.1:8080` by default. To use another
+address, set it in `~/.config/hollerback/config.yaml` (or answer the prompts in
+`hollerback setup`) and start signal-cli with the same `--http` value:
+
+```yaml
+daemon:
+  account: "+1XXXXXXXXXX"
+  signal_cli_host: 127.0.0.1   # bare host or IP, no scheme/path; IPv6 like ::1 is fine
+  signal_cli_port: 8080
+```
+
+Keep signal-cli on loopback. See [Security posture](#security-posture) before
+pointing it at another machine.
 
 Or install it as a user service:
 
@@ -276,6 +290,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 - **Tool approval routes to Signal.** When Goose wants to run a shell command, hollerback sends a yes/no prompt to Signal. You must reply before it proceeds. (Fully wired on the Signal side; activates when goosed exposes the corresponding ACP hook - see limitations.)
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
 - **hollerback has shell access via Goose.** Treat `~/.config/hollerback/` like root credentials.
+- **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
 - **signal-cli key material** at `~/.local/share/signal-cli` (mode 0700). Do not expose it.
 - **goosed discovery** requires a `goosed` binary owned by your UID. Substring matches on process names are rejected.
 

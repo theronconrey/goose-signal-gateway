@@ -5,6 +5,7 @@ Config is stored as YAML at ~/.config/hollerback/config.yaml.
 Atomic writes. Missing keys fall back to defaults.
 """
 
+import ipaddress
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -17,12 +18,80 @@ DEFAULT_CONFIG_PATH = Path.home() / ".config" / "hollerback" / "config.yaml"
 _STATE = Path.home() / ".local" / "state" / "hollerback"
 _SHARE = Path.home() / ".local" / "share" / "hollerback"
 
+DEFAULT_SIGNAL_CLI_HOST = "127.0.0.1"
+DEFAULT_SIGNAL_CLI_PORT = 8080
+
+
+def normalize_signal_cli_host(host) -> str:
+    """Validate daemon.signal_cli_host: a bare hostname or IP, no scheme/path/port.
+
+    Empty or missing falls back to the default. IPv6 may be given with or
+    without brackets and is returned without them.
+    """
+    if host is None or host == "":
+        return DEFAULT_SIGNAL_CLI_HOST
+    if not isinstance(host, str):
+        raise ValueError(f"daemon.signal_cli_host must be a string, got {host!r}")
+    h = host.strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    bad = ("://" in h or any(ch in h for ch in "/?#@") or any(ch.isspace() for ch in h))
+    if not h or bad:
+        raise ValueError(
+            f"daemon.signal_cli_host must be a bare hostname or IP address "
+            f"(no scheme, path or port), got {host!r}"
+        )
+    if ":" in h:
+        try:
+            ipaddress.IPv6Address(h)
+        except ValueError:
+            raise ValueError(
+                f"daemon.signal_cli_host {host!r} looks like host:port; "
+                f"put the port in daemon.signal_cli_port"
+            ) from None
+    return h
+
+
+def normalize_signal_cli_port(port) -> int:
+    """Validate daemon.signal_cli_port: an integer 1-65535; empty falls back to default."""
+    if port is None or port == "":
+        return DEFAULT_SIGNAL_CLI_PORT
+    if isinstance(port, bool) or isinstance(port, float):
+        raise ValueError(f"daemon.signal_cli_port must be an integer, got {port!r}")
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        raise ValueError(f"daemon.signal_cli_port must be an integer, got {port!r}") from None
+    if not 1 <= p <= 65535:
+        raise ValueError(f"daemon.signal_cli_port must be between 1 and 65535, got {p}")
+    return p
+
+
+def is_loopback_host(host: str) -> bool:
+    """True for localhost and loopback IPs. Names that merely resolve to loopback
+    are treated as remote, so the warning errs on the side of showing."""
+    h = host.lower()
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+SIGNAL_CLI_REMOTE_WARNING = (
+    "signal-cli is configured at a non-loopback address. The connection is plain "
+    "HTTP with no authentication: message text, phone numbers and the inbound "
+    "stream cross the network in the clear, and anyone who can reach signal-cli "
+    "controls the Signal account. Only use this through an SSH tunnel or VPN."
+)
+
 
 @dataclass
 class DaemonConfig:
     account: str = ""
-    signal_cli_host: str = "127.0.0.1"
-    signal_cli_port: int = 8080
+    signal_cli_host: str = DEFAULT_SIGNAL_CLI_HOST
+    signal_cli_port: int = DEFAULT_SIGNAL_CLI_PORT
 
 
 @dataclass
@@ -129,8 +198,8 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     return Config(
         daemon=DaemonConfig(
             account=d.get("account", ""),
-            signal_cli_host=d.get("signal_cli_host", "127.0.0.1"),
-            signal_cli_port=int(d.get("signal_cli_port", 8080)),
+            signal_cli_host=normalize_signal_cli_host(d.get("signal_cli_host")),
+            signal_cli_port=normalize_signal_cli_port(d.get("signal_cli_port")),
         ),
         acp=AcpConfig(
             enabled=a.get("enabled", True),

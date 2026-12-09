@@ -74,7 +74,7 @@ The gateway starts and operates without goosed. When goosed is unavailable:
 
 - Linux (uses `/proc` for goosed discovery fallback)
 - Python 3.12+ managed with `uv`
-- signal-cli running as HTTP daemon at `127.0.0.1:8080`
+- signal-cli running as HTTP daemon, default `127.0.0.1:8080` (`daemon.signal_cli_host` / `daemon.signal_cli_port` in config.yaml; keep it on loopback)
 - Goose Desktop optional (gateway runs without it)
 
 ## Running

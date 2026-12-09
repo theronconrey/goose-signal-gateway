@@ -257,20 +257,25 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
     check("signal-cli binary found", bool(cli_bin),
           cli_bin or "sudo dnf install signal-cli")
 
-    # 3. signal-cli address
+    # 3. signal-cli address is local (plain HTTP, no auth)
+    from .config import SIGNAL_CLI_REMOTE_WARNING, is_loopback_host
+    from .signal_client import signal_cli_url
     signal_cli_host = cfg.daemon.signal_cli_host
     signal_cli_port = cfg.daemon.signal_cli_port
-    check("signal-cli address", True, f"{signal_cli_host}:{signal_cli_port}")
+    rpc_url = signal_cli_url(signal_cli_host, signal_cli_port, "/api/v1/rpc")
+    events_url = signal_cli_url(signal_cli_host, signal_cli_port, "/api/v1/events")
+    check("signal-cli address is loopback", is_loopback_host(signal_cli_host),
+          f"{rpc_url}" if is_loopback_host(signal_cli_host)
+          else f"{rpc_url}\n  {SIGNAL_CLI_REMOTE_WARNING}")
 
-    # 4. signal-cli daemon reachable
-    import socket
+    # 4. signal-cli daemon reachable (any HTTP response from the daemon counts)
+    http_hostport = rpc_url.split("://", 1)[1].split("/", 1)[0]
     try:
-        with socket.create_connection((signal_cli_host, signal_cli_port), timeout=3):
-            pass
-        check("signal-cli daemon reachable", True)
-    except OSError:
+        httpx.get(rpc_url, timeout=3)
+        check("signal-cli daemon reachable", True, rpc_url)
+    except Exception:
         check("signal-cli daemon reachable", False,
-              f"signal-cli --account <number> daemon --http {signal_cli_host}:{signal_cli_port}\n"
+              f"signal-cli --account <number> daemon --http {http_hostport}\n"
               "  or: systemctl --user enable --now signal-cli@+1XXXXXXXXXX")
 
     # 5. Java 21+
@@ -299,7 +304,7 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
     try:
         import httpx as _httpx
         with _httpx.Client(timeout=5) as c:
-            with c.stream("GET", f"http://{signal_cli_host}:{signal_cli_port}/api/v1/events") as r:
+            with c.stream("GET", events_url) as r:
                 ok = r.status_code == 200
         check("Signal SSE stream opens", ok)
     except Exception:
@@ -547,10 +552,21 @@ def setup(ctx):
     # Signal account
     console.print("\n[bold]Signal account[/bold]")
     account = click.prompt("Signal phone number (E.164, e.g. +16125551234)")
-    from .config import DaemonConfig as _DaemonDefaults
-    _dd = _DaemonDefaults()
-    signal_cli_host = click.prompt("signal-cli daemon host", default=_dd.signal_cli_host)
-    signal_cli_port = click.prompt("signal-cli daemon port", default=_dd.signal_cli_port, type=int)
+    from .config import (
+        DEFAULT_SIGNAL_CLI_HOST, DEFAULT_SIGNAL_CLI_PORT, SIGNAL_CLI_REMOTE_WARNING,
+        is_loopback_host, normalize_signal_cli_host,
+    )
+    while True:
+        try:
+            signal_cli_host = normalize_signal_cli_host(
+                click.prompt("signal-cli daemon host", default=DEFAULT_SIGNAL_CLI_HOST))
+            break
+        except ValueError as e:
+            console.print(f"[red]{e}[/red]")
+    signal_cli_port = click.prompt("signal-cli daemon port", default=DEFAULT_SIGNAL_CLI_PORT,
+                                   type=click.IntRange(1, 65535))
+    if not is_loopback_host(signal_cli_host):
+        console.print(f"[yellow]⚠[/yellow] {SIGNAL_CLI_REMOTE_WARNING}")
 
     # Access control
     console.print("\n[bold]Access control[/bold]")
@@ -601,7 +617,9 @@ def setup(ctx):
     console.print("\n[bold]Testing connections...[/bold]")
     try:
         import httpx
-        httpx.get(f"http://{cfg.daemon.signal_cli_host}:{cfg.daemon.signal_cli_port}/api/v1/rpc", timeout=3)
+        from .signal_client import signal_cli_url
+        httpx.get(signal_cli_url(cfg.daemon.signal_cli_host, cfg.daemon.signal_cli_port,
+                                 "/api/v1/rpc"), timeout=3)
         console.print("[green]✓[/green] signal-cli daemon reachable")
     except Exception:
         console.print("[yellow]⚠[/yellow] signal-cli daemon not running — "

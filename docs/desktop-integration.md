@@ -52,7 +52,7 @@ they exist and inspect them:
 
 ```bash
 # Terminal 1 — signal-cli daemon
-signal-cli --config ~/.local/share/signal-cli daemon --http 127.0.0.1:8080
+signal-cli --config ~/.local/share/signal-cli daemon --http 127.0.0.1:8080   # must match daemon.signal_cli_host/port
 
 # Terminal 2 — gateway
 uv run main.py --account +1XXXXXXXXXX

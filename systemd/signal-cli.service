@@ -9,6 +9,11 @@
 #   cp signal-cli.service ~/.config/systemd/user/signal-cli@.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now signal-cli@+1XXXXXXXXXX
+#
+# The --http address must match daemon.signal_cli_host / daemon.signal_cli_port
+# in ~/.config/hollerback/config.yaml (default 127.0.0.1:8080). To change it,
+# override ExecStart with `systemctl --user edit signal-cli@.service` rather than
+# editing this file. Keep it on loopback: the HTTP API has no authentication.
 
 [Unit]
 Description=signal-cli daemon (HTTP mode) for %i

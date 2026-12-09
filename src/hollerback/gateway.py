@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .acp_client import AcpClient, AcpConnectError, AcpStreamInterruptedError
 from .approvals import ApprovalCoordinator
+from .config import SIGNAL_CLI_REMOTE_WARNING, is_loopback_host
 from .dedup import MessageDeduplicator
 from .goosed_client import discover_goosed
 from .pairing import (
@@ -93,6 +94,8 @@ class Gateway:
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     async def start(self):
+        if not is_loopback_host(self._signal_cli_host):
+            log.warning(SIGNAL_CLI_REMOTE_WARNING)
         self._signal = SignalClient(self._signal_account, host=self._signal_cli_host, port=self._signal_cli_port)
         self._sessions = await SessionMap.load(self._session_map_path)
 

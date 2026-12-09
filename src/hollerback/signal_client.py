@@ -1,5 +1,6 @@
 """
-Client for signal-cli running as HTTP daemon at 127.0.0.1:8080.
+Client for signal-cli running as an HTTP daemon (default 127.0.0.1:8080;
+set daemon.signal_cli_host / daemon.signal_cli_port in config.yaml).
 
 signal-cli daemon mode delivers inbound messages via SSE at GET /api/v1/events.
 Outbound messages use JSON-RPC 2.0 POST at /api/v1/rpc.
@@ -20,6 +21,11 @@ import httpx
 log = logging.getLogger(__name__)
 
 
+def signal_cli_url(host: str, port: int, path: str) -> str:
+    """Build a signal-cli daemon URL. httpx brackets IPv6 hosts correctly."""
+    return str(httpx.URL(scheme="http", host=host, port=port, path=path))
+
+
 @dataclass
 class IncomingMessage:
     sender: str       # phone number e.g. "+16125551234"
@@ -35,8 +41,8 @@ class SignalClient:
         port:    port the signal-cli HTTP daemon is listening on (default 8080).
         """
         self._account = account
-        self._rpc_url = f"http://{host}:{port}/api/v1/rpc"
-        self._events_url = f"http://{host}:{port}/api/v1/events"
+        self._rpc_url = signal_cli_url(host, port, "/api/v1/rpc")
+        self._events_url = signal_cli_url(host, port, "/api/v1/events")
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None))
         self._rpc_id = 0
         self.supports_edit: bool | None = None

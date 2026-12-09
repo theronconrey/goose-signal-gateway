@@ -65,7 +65,8 @@ class PermissionBroker:
     def _new_code(self) -> str:
         while True:
             code = "".join(secrets.choice(_ALPHABET) for _ in range(5))
-            if code not in self._pending:
+            # not a recently closed code either: a late answer to it must not land here
+            if code not in self._pending and code not in self._closed:
                 return code
 
     async def ask(self, req: PermissionRequest) -> bool | None:

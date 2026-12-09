@@ -303,3 +303,35 @@ def test_acp_permission_config(tmp_path):
     path.write_text("agent:\n  permission_timeout: 1\n")
     with pytest.raises(ValueError, match="permission_timeout"):
         load_config(path)
+
+
+async def test_acp_permission_prompting_mode_failed_reset_drops_session(tmp_path, agent_log):
+    # F6: if the agent refuses to leave auto, the session is dropped and its
+    # turn ended; the next message starts a fresh session in the prompting mode
+    b = AcpStdioBackend([sys.executable, FAKE], cwd=tmp_path, inherit_env=["FAKE_ACP_LOG"])
+    await b.start()
+    try:
+        assert await asyncio.wait_for(b.prompt("c", "mode"), 30) == "default"
+        first = b._sessions["c"]
+        real = b._conn.set_session_mode
+
+        async def refuse(**kw):
+            raise RuntimeError("agent refused")
+        b._conn.set_session_mode = refuse
+        await asyncio.wait_for(b.prompt("c", "switch"), 30)
+        await until(lambda: "c" not in b._sessions)
+        assert first in b._cancel_requested
+        b._conn.set_session_mode = real
+        assert await asyncio.wait_for(b.prompt("c", "mode"), 30) == "default"
+        assert b._sessions["c"] != first
+    finally:
+        await b.close()
+
+
+def test_acp_permission_broker_skips_recently_closed_codes(monkeypatch):
+    import hollerback.agent_permissions as ap
+    broker = PermissionBroker(OWNER, AsyncMock())
+    broker._close("aaaaa", "timed out")
+    picks = iter("aaaaa" + "bbbbb")
+    monkeypatch.setattr(ap.secrets, "choice", lambda alphabet: next(picks))
+    assert broker._new_code() == "bbbbb"

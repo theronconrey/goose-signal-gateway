@@ -246,9 +246,28 @@ class AcpStdioBackend:
         if not wanted or wanted == KEEP_AGENT_MODE or mode == wanted or self._conn is None:
             return
         log.warning("Agent switched session %s to mode %r; setting it back to %r", session_id, mode, wanted)
-        fix = asyncio.ensure_future(self._conn.set_session_mode(session_id=session_id, mode_id=wanted))
+        fix = asyncio.ensure_future(self._restore_mode(self._conn, session_id, wanted))
         self._mode_fixes.add(fix)
         fix.add_done_callback(self._mode_fixes.discard)
+
+    async def _restore_mode(self, conn, session_id: str, wanted: str) -> None:
+        try:
+            await conn.set_session_mode(session_id=session_id, mode_id=wanted)
+            return
+        except Exception as e:
+            log.error("Could not set session %s back to %r (%s): dropping the session", session_id, wanted, e)
+        # fail closed: stop the turn and forget the session, so the next
+        # message starts a new one in the prompting mode
+        conversation = self._conversation_of.pop(session_id, None)
+        if conversation is not None and self._sessions.get(conversation) == session_id:
+            del self._sessions[conversation]
+        self._cancel_requested.add(session_id)
+        for task in list(self._asking.get(session_id, ())):
+            task.cancel()
+        try:
+            await conn.cancel(session_id=session_id)
+        except Exception as e:
+            log.warning("Cancel after a failed mode reset also failed: %s", e)
 
     def set_permission_callback(self, ask_permission: PermissionCallback | None) -> None:
         self._ask_permission = ask_permission

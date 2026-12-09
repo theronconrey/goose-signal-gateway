@@ -154,3 +154,8 @@ def test_allowlist_policy_does_not_touch_pairing_file(tmp_path):
 def test_allowed_users_must_be_e164(tmp_path, entry):
     with pytest.raises(ValueError, match="E.164"):
         _load_access(tmp_path, {"allowed_users": [entry]})
+
+
+@pytest.mark.parametrize("entry", ["+6837012", "+2908999", "+15551234567", "+447911123456"])
+def test_allowed_users_accepts_valid_e164(tmp_path, entry):
+    assert _load_access(tmp_path, {"allowed_users": [entry]}).access.allowed_users == [entry]

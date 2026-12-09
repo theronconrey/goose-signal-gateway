@@ -87,6 +87,11 @@ def _dm_policy(value) -> str:
     return value
 
 
+def parse_allowed_users(value) -> list[str]:
+    """Public alias used by `hollerback setup` to validate typed input."""
+    return _allowed_users(value)
+
+
 def _allowed_users(value) -> list[str]:
     """access.allowed_users: a list of phone-number strings. Anything else
     would fail closed but lock the owner out without saying why."""
@@ -107,14 +112,14 @@ def _allowed_users(value) -> list[str]:
         if not _E164.fullmatch(item):
             raise ValueError(
                 f"access.allowed_users entry {item!r} is not an E.164 number "
-                f'(a + followed by 8-15 digits, no spaces or dashes, e.g. "+15551234567")'
+                f'(a + followed by 7-15 digits, no spaces or dashes, e.g. "+15551234567")'
             )
         out.append(item)
     return out
 
 
 # signal-cli reports senders in this form, so trust checks compare exact strings
-_E164 = re.compile(r"\+[1-9][0-9]{7,14}")
+_E164 = re.compile(r"\+[1-9][0-9]{6,14}")  # 7-15 digits; e.g. Niue +6837012
 
 
 def is_loopback_host(host: str) -> bool:

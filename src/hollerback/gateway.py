@@ -73,6 +73,9 @@ class Gateway:
 
         self._sessions: SessionMap | None = None
         self._conv_locks: dict[str, asyncio.Lock] = {}
+        # FIFO: keeps intake in arrival order even though the trust check
+        # runs in a worker thread (asyncio.Lock wakes waiters in order)
+        self._intake_lock = asyncio.Lock()
         self._dedup = MessageDeduplicator()
         # separate cache so untrusted senders can't evict trusted entries
         self._untrusted_dedup = MessageDeduplicator()
@@ -271,39 +274,46 @@ class Gateway:
         sender = msg.sender
         text = msg.text.strip()
 
-        # Trust first: nothing below (dedup cache, approvals, buffer, receipts,
-        # agents) may be touched by a message from an untrusted sender.
-        # the pairing store takes a blocking file lock; keep it off the loop
-        trusted = await asyncio.to_thread(self._trust.is_trusted, sender)
-        if not trusted and self._pairing is None:
-            log.info("Dropping message from %s: not allowed by dm_policy %r",
-                     sender, self._trust.policy)
-            return
-
-        dedup = self._dedup if trusted else self._untrusted_dedup
-        if await dedup.seen(msg.timestamp, text, sender):
-            log.debug("Dropping duplicate from %s ts=%d", sender, msg.timestamp)
-            return
-
-        log.info("Signal ← %s: %r", sender, text[:80])
-
         key = ConversationKey(kind="dm", identifier=sender)
 
-        if not trusted:
-            code = await asyncio.to_thread(self._pairing.request_code, sender)
-            if code is None:
-                reply = ALREADY_PENDING_MESSAGE
+        # Intake (trust, dedup, pairing, buffer) runs one message at a time in
+        # arrival order. Network sends happen after the lock is released.
+        async with self._intake_lock:
+            # Trust first: nothing below (dedup cache, approvals, buffer,
+            # receipts, agents) may be touched by an untrusted sender. The
+            # pairing store takes a blocking file lock; keep it off the loop.
+            trusted = await asyncio.to_thread(self._trust.is_trusted, sender)
+            if not trusted and self._pairing is None:
+                log.info("Dropping message from %s: not allowed by dm_policy %r",
+                         sender, self._trust.policy)
+                return
+
+            dedup = self._dedup if trusted else self._untrusted_dedup
+            if await dedup.seen(msg.timestamp, text, sender):
+                log.debug("Dropping duplicate from %s ts=%d", sender, msg.timestamp)
+                return
+
+            log.info("Signal ← %s: %r", sender, text[:80])
+
+            pairing_reply = None
+            if not trusted:
+                code = await asyncio.to_thread(self._pairing.request_code, sender)
+                if code is None:
+                    pairing_reply = ALREADY_PENDING_MESSAGE
+                else:
+                    pairing_reply = PAIRING_MESSAGE_TEMPLATE.format(
+                        code=code, ttl_minutes=self._pairing.ttl_minutes)
+                    log.info("Pairing code %s issued for %s", code, sender)
             else:
-                reply = PAIRING_MESSAGE_TEMPLATE.format(code=code, ttl_minutes=self._pairing.ttl_minutes)
-                log.info("Pairing code %s issued for %s", code, sender)
-            await self._signal.send(sender, reply)
+                # Pending approval replies take priority
+                if self._approvals and await self._approvals.handle_reply(key, text):
+                    return
+                await self._buffer.append(sender, text, msg.timestamp)
+
+        if pairing_reply is not None:
+            await self._signal.send(sender, pairing_reply)
             return
 
-        # Pending approval replies take priority
-        if self._approvals and await self._approvals.handle_reply(key, text):
-            return
-
-        await self._buffer.append(sender, text, msg.timestamp)
         await self._signal.send_read_receipt(sender, [msg.timestamp])
 
         if self._acp is None:

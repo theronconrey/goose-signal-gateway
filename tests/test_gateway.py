@@ -313,3 +313,15 @@ async def test_untrusted_flood_cannot_evict_dedup_allowlist(tmp_path):
 async def test_untrusted_flood_cannot_evict_dedup_pairing(tmp_path):
     gw = build_gateway(tmp_path, dm_policy="pairing", allowed_users=["+1111"])
     assert len(await _flood_then_redeliver(gw, mock_signal())) == 1
+
+
+async def test_messages_from_one_sender_buffered_in_arrival_order(tmp_path):
+    # G1.2 review F6: trust check in a worker thread must not reorder intake
+    # paired (not config-listed) so every trust check hits the locked file
+    gw = build_gateway(tmp_path, dm_policy="pairing")
+    gw._pairing.approve(gw._pairing.request_code("+1111"))
+    signal = mock_signal()
+    await drive(gw, signal, None, [])
+    tasks = [asyncio.create_task(gw._handle(msg("+1111", f"m{i}", ts=i + 1))) for i in range(200)]
+    await asyncio.gather(*tasks)
+    assert [m["text"] for m in await gw._buffer.get()] == [f"m{i}" for i in range(200)]

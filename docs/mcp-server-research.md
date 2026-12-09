@@ -1,5 +1,9 @@
 # MCP Server Direction — Research Notes
 
+> **Historical (2026-04).** Written for goosed 1.30 and the session-map
+> contact model. Contacts now come from `TrustPolicy` and goosed's REST API no
+> longer exists; see `docs/roadmap/README.md` for the current design.
+
 **Date:** 2026-04-18  
 **Branch:** mcp-server (on master as of commit 3616e4c)
 

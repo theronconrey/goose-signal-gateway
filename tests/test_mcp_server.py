@@ -197,17 +197,22 @@ async def test_inbound_contacts_expire_and_are_bounded(tmp_path, monkeypatch):
 
 
 async def test_contacts_do_not_block_event_loop_on_pairing_lock(tmp_path):
-    import asyncio, fcntl, os, time
+    # another *process* holds the lock for 1s; on the old blocking code the
+    # loop stalls ~1s (test fails), it doesn't deadlock
+    import asyncio, subprocess, sys, time
     trust = _pairing_trust(tmp_path, approved=["+2222"])
     mcp, _ = _server(trust)
-    fd = os.open(tmp_path / "pairing.json.lock", os.O_RDWR)
-    fcntl.flock(fd, fcntl.LOCK_EX)  # another process holds the lock
+    holder = subprocess.Popen([sys.executable, "-c", (
+        "import fcntl, os, sys, time\n"
+        f"fd = os.open({str(tmp_path / 'pairing.json.lock')!r}, os.O_RDWR)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(1.0)\n"
+    )], stdout=subprocess.PIPE, text=True)
     try:
+        assert holder.stdout.readline().strip() == "locked"
         call = asyncio.create_task(_contacts(mcp))
         start = time.monotonic()
-        await asyncio.sleep(0.2)  # the loop must stay responsive meanwhile
-        assert time.monotonic() - start < 0.5
-        assert not call.done()
+        await asyncio.sleep(0.05)
+        assert time.monotonic() - start < 0.5, "event loop was blocked by the file lock"
+        assert await asyncio.wait_for(call, 5) == [("+2222", "pairing")]
     finally:
-        os.close(fd)
-    assert await call == [("+2222", "pairing")]
+        holder.wait(5)

@@ -614,8 +614,14 @@ def setup(ctx):
     )
     allowed: list[str] = []
     if policy == "allowlist":
-        raw = click.prompt("Allowed numbers (comma-separated E.164)")
-        allowed = [n.strip() for n in raw.split(",") if n.strip()]
+        from .config import parse_allowed_users
+        while True:
+            raw = click.prompt("Allowed numbers (comma-separated E.164)")
+            try:
+                allowed = parse_allowed_users([n for n in raw.split(",") if n.strip()])
+                break
+            except ValueError as e:
+                console.print(f"[red]{e}[/red]")
 
     # Home conversation
     console.print("\n[bold]Notifications[/bold]")

@@ -406,7 +406,8 @@ def channel_cmd(ctx, agent_name, log_level):
     host = "127.0.0.1" if cfg.mcp.host in ("0.0.0.0", "::") else cfg.mcp.host
     url = str(_httpx.URL(scheme="http", host=host, port=cfg.mcp.port, path="/events"))
 
-    channel = Channel(trust=trust, events_url=url, key=agent.key, write=write_stdout)
+    channel = Channel(trust=trust, events_url=url, key=agent.key, write=write_stdout,
+                      owner_aci=cfg.access.owner)
     asyncio.run(serve_stdio(channel))
 
 

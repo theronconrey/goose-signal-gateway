@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import threading
+import time
 import unicodedata
 from typing import Callable
 
@@ -35,7 +36,11 @@ from .trust import TrustPolicy
 log = logging.getLogger(__name__)
 
 CHANNEL_PROTOCOL = "2025-06-18"
-REPLY_TIMEOUT = 30.0  # above the gateway's signal-cli RPC timeout (20s)
+REPLY_TIMEOUT = 30.0  # above the gateway's signal-cli RPC timeout
+PERMISSION_REQUEST = "notifications/claude/channel/permission_request"
+PERMISSION_TTL = 600.0  # seconds an unanswered prompt can still be answered
+_RID = re.compile(r"[a-km-z]{5}")  # Claude Code request ids: 5 letters, no "l"
+_VERDICT = re.compile(r"\s*(y|yes|n|no)\s+([a-km-z]{5})\s*", re.IGNORECASE)
 _META_KEY = re.compile(r"[A-Za-z0-9_]+")  # Claude Code silently drops other keys
 _ACI = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -166,13 +171,17 @@ def channel_notification(m: dict) -> dict:
 
 class Channel:
     def __init__(self, trust: TrustPolicy, events_url: str, key: str,
-                 write: Callable[[dict], None], retry_delay: float = 1.0):
+                 write: Callable[[dict], None], retry_delay: float = 1.0,
+                 owner_aci: str | None = None):
         self._trust = trust
         self._events_url = events_url
         self._key = key
         self._write = write
         self._retry_delay = retry_delay
         self.last_event_id: str | None = None
+        self._owner = owner_aci.lower() if owner_aci else None
+        self._pending: dict[str, float] = {}  # permission request_id -> expiry
+        self._pending_lock = threading.Lock()  # on_event runs in a worker thread
         self.initialized = False
         self._stopped = False
         self._stop_event = asyncio.Event()
@@ -192,7 +201,7 @@ class Channel:
             requested = params.get("protocolVersion")
             return [{"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": negotiate(requested),
-                "capabilities": {"experimental": {"claude/channel": {}}, "tools": {}},
+                "capabilities": {"experimental": self._experimental(), "tools": {}},
                 "serverInfo": {"name": "hollerback", "version": _version()},
                 "instructions": INSTRUCTIONS,
             }}]
@@ -210,11 +219,74 @@ class Channel:
                      "error": {"code": -32601, "message": f"method not found: {method}"}}]
         return []
 
+    def _experimental(self) -> dict:
+        caps = {"claude/channel": {}}
+        if self._owner:  # only with an authenticated owner to answer prompts
+            caps["claude/channel/permission"] = {}
+        return caps
+
     async def handle_async(self, msg: dict) -> list[dict]:
-        """handle(), plus tools/call, which needs the network."""
+        """handle(), plus the messages that need the network."""
         if msg.get("method") == "tools/call" and msg.get("id") is not None:
             return [await self._call_tool(msg)]
+        if msg.get("method") == PERMISSION_REQUEST:
+            await self._relay_permission(msg.get("params"))
+            return []
         return self.handle(msg)
+
+    # ── permission relay ────────────────────────────────────────────────────
+
+    async def _relay_permission(self, params) -> None:
+        """Send a Claude Code permission prompt to the owner on Signal."""
+        if not self._owner or not isinstance(params, dict):
+            return
+        rid = params.get("request_id")
+        if not isinstance(rid, str) or not _RID.fullmatch(rid):
+            log.warning("ignoring permission request with a malformed id")
+            return
+        tool = _one_line(params.get("tool_name"), 100) or "a tool"
+        what = _one_line(params.get("description"), 300)
+        preview = _one_line(params.get("input_preview"), 300)
+        with self._pending_lock:
+            self._pending[rid] = time.monotonic() + PERMISSION_TTL
+        answer = f'Reply "yes {rid}" to allow or "no {rid}" to deny.'
+        full = (f"Claude Code wants to use {tool}" + (f": {what}" if what else ".")
+                + (f"\nInput: {preview}" if preview else "") + f"\n{answer}")
+        result = await self._post_send(self._owner, full)
+        if result is None or not result.get("success"):
+            # e.g. the preview tripped the plain-text check: send the bare prompt
+            await self._post_send(self._owner, f"Claude Code wants to use {tool}.\n{answer}")
+
+    def _take_verdict(self, aci: str, text: str) -> dict | None:
+        """The owner's "yes <id>"/"no <id>" for a pending prompt -> verdict."""
+        if not self._owner or aci.lower() != self._owner:
+            return None
+        m = _VERDICT.fullmatch(text)
+        if not m:
+            return None
+        rid = m.group(2).lower()
+        now = time.monotonic()
+        with self._pending_lock:
+            expiry = self._pending.pop(rid, None)
+            for k in [k for k, t in self._pending.items() if t <= now]:
+                del self._pending[k]
+        if expiry is None or expiry <= now:
+            return None
+        behavior = "allow" if m.group(1).lower().startswith("y") else "deny"
+        return {"jsonrpc": "2.0", "method": "notifications/claude/channel/permission",
+                "params": {"request_id": rid, "behavior": behavior}}
+
+    async def _post_send(self, target: str, text: str) -> dict | None:
+        url = self._events_url.rsplit("/events", 1)[0] + "/send"
+        try:
+            async with httpx.AsyncClient(timeout=REPLY_TIMEOUT) as client:
+                r = await client.post(url, json={"phone_number": target, "message": text},
+                                      headers={"Authorization": f"Bearer {self._key}"})
+            result = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError) as e:
+            log.warning("permission relay: could not send (%s)", type(e).__name__)
+            return None
+        return result if isinstance(result, dict) else None
 
     async def _call_tool(self, msg: dict) -> dict:
         mid = msg.get("id")
@@ -279,6 +351,9 @@ class Channel:
         if not self._trust.is_trusted(m["aci"], m.get("phone_number")):
             log.info("dropping message from a sender who is not trusted now")
             return None
+        verdict = self._take_verdict(m["aci"], m["text"])
+        if verdict is not None:
+            return verdict  # an answer to a permission prompt, not a chat message
         return channel_notification(m)
 
     async def run_events(self) -> None:
@@ -357,6 +432,15 @@ class Channel:
             self._conn.cancel()
 
 
+def _one_line(value, limit: int) -> str:
+    """Untrusted prompt text for a Signal message: one line, no backticks
+    (so no code fences), capped."""
+    if not isinstance(value, str):
+        return ""
+    flat = " ".join(value.split()).replace("`", "'")
+    return flat if len(flat) <= limit else flat[:limit - 1] + "\u2026"
+
+
 def _tool_result(mid, text: str, error: bool = False) -> dict:
     return {"jsonrpc": "2.0", "id": mid,
             "result": {"content": [{"type": "text", "text": text}], "isError": error}}
@@ -417,7 +501,7 @@ async def serve_stdio(channel: Channel) -> None:
                 continue
             if not isinstance(msg, dict):
                 continue
-            if msg.get("method") == "tools/call":
+            if msg.get("method") in ("tools/call", PERMISSION_REQUEST):
                 # network-bound: answer when done, keep serving other requests
                 task = asyncio.create_task(_answer_async(channel, msg))
                 calls.add(task)

@@ -92,6 +92,21 @@ def parse_allowed_users(value) -> list[str]:
     return _allowed_users(value)
 
 
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _owner(value) -> str | None:
+    """access.owner: the owner's Signal account ID (a UUID, as shown by
+    `hollerback pairing list`). A phone number is not accepted: numbers get
+    reassigned, and this account can approve tool use."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not _UUID.fullmatch(value.strip()):
+        raise ValueError(
+            f"access.owner must be a Signal account ID (UUID) from `hollerback pairing list`, got {value!r}")
+    return value.strip().lower()
+
+
 def _allowed_users(value) -> list[str]:
     """access.allowed_users: a list of phone-number strings. Anything else
     would fail closed but lock the owner out without saying why."""
@@ -163,6 +178,9 @@ class AgentEntry:
 class AccessConfig:
     dm_policy: Literal["pairing", "allowlist", "open"] = "pairing"
     allowed_users: list[str] = field(default_factory=list)
+    # the owner's Signal account (ACI): the only sender whose "yes <id>" /
+    # "no <id>" answers Claude Code permission prompts (hollerback channel)
+    owner: str | None = None
 
 
 @dataclass
@@ -258,6 +276,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         access=AccessConfig(
             dm_policy=_dm_policy(ac.get("dm_policy")),
             allowed_users=_allowed_users(ac.get("allowed_users")),
+            owner=_owner(ac.get("owner")),
         ),
         pairing=PairingConfig(
             storage=_path(p.get("storage"), _STATE / "pairing.json"),
@@ -292,6 +311,7 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
         "access": {
             "dm_policy": config.access.dm_policy,
             "allowed_users": config.access.allowed_users,
+            "owner": config.access.owner,
         },
         "pairing": {
             "storage": str(config.pairing.storage),

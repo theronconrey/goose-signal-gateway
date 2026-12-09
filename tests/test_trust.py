@@ -118,3 +118,33 @@ def test_allowed_users_unquoted_number_explained(tmp_path):
 def test_allowed_users_entries_stripped(tmp_path):
     cfg = _load_access(tmp_path, {"allowed_users": [" +15551234567 "]})
     assert cfg.access.allowed_users == ["+15551234567"]
+
+
+# ── F5 follow-up: drop approvals duplicated in the config allowlist ──────────
+
+def test_old_seeded_approvals_dropped_when_still_in_config(tmp_path):
+    import json
+    path = tmp_path / "pairing.json"
+    path.write_text(json.dumps({"approved": ["+15550000001", "+15550000002"], "pending": []}))
+    t = TrustPolicy("pairing", allowed_users=["+15550000001"], pairing=PairingStore(path))
+    assert t.is_trusted("+15550000001")  # still trusted, via config
+    assert json.loads(path.read_text())["approved"] == ["+15550000002"]  # real pairing kept
+    later = TrustPolicy("pairing", allowed_users=[], pairing=PairingStore(path))
+    assert not later.is_trusted("+15550000001")  # removed from config -> no access
+
+
+def test_no_write_when_nothing_duplicated(tmp_path):
+    import json
+    path = tmp_path / "pairing.json"
+    path.write_text(json.dumps({"approved": ["+15550000002"], "pending": []}))
+    before = path.stat().st_mtime_ns, path.stat().st_ino
+    TrustPolicy("pairing", allowed_users=["+15550000001"], pairing=PairingStore(path))
+    assert (path.stat().st_mtime_ns, path.stat().st_ino) == before
+
+
+def test_allowlist_policy_does_not_touch_pairing_file(tmp_path):
+    import json
+    path = tmp_path / "pairing.json"
+    path.write_text(json.dumps({"approved": ["+15550000001"], "pending": []}))
+    TrustPolicy("allowlist", allowed_users=["+15550000001"], pairing=PairingStore(path))
+    assert json.loads(path.read_text())["approved"] == ["+15550000001"]

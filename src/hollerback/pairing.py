@@ -149,6 +149,21 @@ class PairingStore:
                 return True
             return False
 
+    def drop_approvals(self, numbers) -> list[str]:
+        """Remove approvals for these numbers; returns the ones removed.
+
+        Used for numbers trusted through access.allowed_users: 0.1.x copied
+        them into pairing.json, and a duplicate here would keep a number
+        trusted after it is removed from config. Writes only if something
+        changed."""
+        with self._locked():
+            self._refresh()
+            removed = sorted(self._approved & set(numbers))
+            if removed:
+                self._approved -= set(removed)
+                self._flush()
+            return removed
+
     @property
     def ttl_minutes(self) -> int:
         return int(self._ttl // 60)

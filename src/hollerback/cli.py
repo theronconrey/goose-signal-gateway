@@ -383,7 +383,8 @@ def _run_doctor(config_path: Path) -> list[tuple[str, bool, str]]:
     # 15. pairing approvals (informational; review after upgrading, see README)
     if cfg.access.dm_policy == "pairing":
         try:
-            approved = _pairing_store(cfg).list_approved()
+            from .pairing import PairingStore
+            approved = PairingStore(cfg.pairing.storage).list_approved()
             check("pairing approvals", True,
                   (", ".join(approved) + " — run `hollerback pairing revoke <number>` for any you don't expect")
                   if approved else "none")
@@ -450,12 +451,16 @@ def pairing(ctx):
 
 
 def _pairing_store(cfg: Config):
-    from .pairing import PairingStore
-    return PairingStore(
-        path=cfg.pairing.storage,
-        code_ttl=timedelta(minutes=cfg.pairing.code_ttl_minutes),
-        max_pending=cfg.pairing.max_pending,
-    )
+    from .pairing import PairingFileError, PairingStore
+    try:
+        return PairingStore(
+            path=cfg.pairing.storage,
+            code_ttl=timedelta(minutes=cfg.pairing.code_ttl_minutes),
+            max_pending=cfg.pairing.max_pending,
+        )
+    except (PairingFileError, OSError) as e:
+        err_console.print(f"[red]Pairing store error:[/red] {e}")
+        sys.exit(1)
 
 
 @pairing.command("list")

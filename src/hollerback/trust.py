@@ -12,8 +12,12 @@ buffered, acknowledged, or shown to an agent.
 
 from __future__ import annotations
 
+import logging
+
 from .config import DM_POLICIES as POLICIES
 from .pairing import PairingStore
+
+log = logging.getLogger(__name__)
 
 
 class TrustPolicy:
@@ -32,6 +36,11 @@ class TrustPolicy:
         # Only the pairing policy consults (or exposes) the pairing store, so a
         # stale pairing.json can never widen an allowlist.
         self.pairing = pairing if policy == "pairing" else None
+        if self.pairing is not None and self._allowed:
+            removed = self.pairing.drop_approvals(self._allowed)
+            if removed:
+                log.info("Removed %d pairing approval(s) duplicated in access.allowed_users "
+                         "(trusted via config instead): %s", len(removed), ", ".join(removed))
 
     @property
     def allowed_users(self) -> frozenset[str]:

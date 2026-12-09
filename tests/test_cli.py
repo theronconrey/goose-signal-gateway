@@ -177,3 +177,16 @@ def test_doctor_lists_pairing_approvals(tmp_path):
     (tmp_path / "pairing.json").write_text(json.dumps({"approved": ["+2222"], "pending": []}))
     rows = {label: (ok, detail) for label, ok, detail in _run_doctor(cfg_path)}
     assert "+2222" in rows["pairing approvals"][1]
+
+
+def test_pairing_commands_report_corrupt_file_cleanly(tmp_path):
+    cfg_path = tmp_path / "config.yaml"
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    save_config(cfg, cfg_path)
+    (tmp_path / "pairing.json").write_text("{not json")
+    result = CliRunner().invoke(cli, ["--config", str(cfg_path), "pairing", "list"])
+    assert result.exit_code == 1
+    assert "Pairing store error" in result.output
+    assert not isinstance(result.exception, Exception) or isinstance(result.exception, SystemExit)

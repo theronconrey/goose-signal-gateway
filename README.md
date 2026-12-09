@@ -213,7 +213,7 @@ Codes are 6 characters from an unambiguous alphabet (no 0/O/1/I/L/-/_), TTL 60 m
 
 Numbers in `access.allowed_users` are trusted straight from config and are not written to `pairing.json`, so removing a number from config removes its access. A running gateway picks up `pairing approve` / `revoke` immediately.
 
-**Upgrading from 0.1.x:** older versions copied `access.allowed_users` into `pairing.json`, and those copies can't be told apart from real pairings. Run `hollerback pairing list` (or `hollerback doctor`) and `hollerback pairing revoke <number>` for any approval you don't expect, especially numbers you've since removed from config.
+**Upgrading from 0.1.x:** older versions copied `access.allowed_users` into `pairing.json`. At startup hollerback removes approvals for numbers that are still in `allowed_users` (they stay trusted through config). Copies of numbers you already removed from config can't be told apart from real pairings, so run `hollerback pairing list` (or `hollerback doctor`) and `hollerback pairing revoke <number>` for any approval you don't expect, especially numbers you've since removed from config.
 
 ---
 

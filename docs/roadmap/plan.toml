@@ -509,3 +509,9 @@ title = "Report Signal safety-number changes for paired contacts and require re-
 
 [[backlog]]
 title = "Group messages: the SSE parser ignores groupInfo, so group messages are handled as DMs from the sender and unknown group members get pairing-code DMs (found in G1.7 review)"
+
+[[backlog]]
+title = "systemd/hollerback.service hardcodes ExecStart=/home/theron/Projects/Personal/hollerback/.venv/bin/hollerback; generate it from the install path instead (found in G1.1 review)"
+
+[[backlog]]
+title = "Dead config: logging.file is never wired to a handler; stream.* and sessions.storage are unused since G1.1 but setup still writes them (found in G1.1 review)"

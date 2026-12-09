@@ -553,7 +553,7 @@ paths = ["src/hollerback/cli.py", "src/hollerback/gateway.py", "tests"]
 id = "G2.7"
 milestone = "M2"
 title = "Setup and docs for Claude Code"
-outcome = "`hollerback setup` prints the .mcp.json entry and launch command for the channel, and its existing client instructions work as printed (found in G1.6 review: the Goose Desktop header uses a shell $(cat ...) a GUI field can't expand, and the Claude CLI command lacks --transport http). README documents the channel and its research-preview limits (development flag, interactive sessions only, session must be running)."
+outcome = "`hollerback setup` prints the .mcp.json entry and launch command for the channel, and its existing client instructions work as printed (found in G1.6 review: the Goose Desktop header uses a shell $(cat ...) a GUI field can't expand, and the Claude CLI command lacks --transport http). README documents the channel and its research-preview limits (development flag, interactive sessions only, session must be running), and that phone approvals only happen when Claude Code asks: in auto, acceptEdits or bypass permission modes no permission_request is sent (G2.5 live run)."
 depends = ["G2.5"]
 paths = ["src/hollerback/cli.py", "README.md", "tests"]
 
@@ -571,6 +571,11 @@ paths = ["src/hollerback/cli.py", "README.md", "tests"]
   id = "readme"
   desc = "README covers the development flag"
   run = "grep -q 'dangerously-load-development-channels' README.md"
+
+  [[goal.check]]
+  id = "readme-permission-mode"
+  desc = "README says the relay needs a permission mode that prompts (auto/acceptEdits/bypass skip it; G2.5 live run)"
+  run = "grep -q 'permission-mode' README.md"
 
 [[goal]]
 id = "G2.GATE"

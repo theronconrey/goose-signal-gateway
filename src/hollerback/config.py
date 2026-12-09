@@ -224,6 +224,8 @@ class AgentConfig:
     # access.owner on Signal), and how long an unanswered request waits
     permission_mode: str = "default"
     permission_timeout: float = 300.0
+    # which agent session each conversation uses, so restarts can resume it
+    sessions_file: Path = field(default_factory=lambda: _STATE / "agent-sessions.json")
 
 
 @dataclass
@@ -349,8 +351,13 @@ def _agent(ag: dict) -> AgentConfig:
     timeout = ag.get("permission_timeout", 300)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 10 <= timeout <= 3600:
         raise ValueError(f"agent.permission_timeout must be 10-3600 seconds, got {timeout!r}")
+    sessions_file = ag.get("sessions_file")
+    if sessions_file is not None and not isinstance(sessions_file, str):
+        raise ValueError(f"agent.sessions_file must be a path, got {sessions_file!r}")
     return AgentConfig(backend=backend, busy=busy, command=command, cwd=cwd, inherit_env=inherit,
-                       permission_mode=mode, permission_timeout=float(timeout))
+                       permission_mode=mode, permission_timeout=float(timeout),
+                       sessions_file=Path(os.path.expanduser(sessions_file)) if sessions_file
+                       else _STATE / "agent-sessions.json")
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -392,6 +399,7 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "inherit_env": config.agent.inherit_env,
             "permission_mode": config.agent.permission_mode,
             "permission_timeout": config.agent.permission_timeout,
+            "sessions_file": str(config.agent.sessions_file),
         },
         "home_conversation": config.home_conversation,
     }

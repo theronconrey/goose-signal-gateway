@@ -15,13 +15,18 @@ The prompt text picks the behaviour:
   "long"       ask permission for a Bash command padded past what a prompt shows
 Sessions start in mode "auto" (FAKE_ACP_MODES=none: no modes reported)
   anything     reply "echo: <text>" in two chunks
+  "history"    reply with how many earlier prompts this session has seen
 Every request is appended to the file named by FAKE_ACP_LOG, if set.
+With FAKE_ACP_STATE set, sessions persist in that JSON file across processes
+and the agent supports session/load, session/resume and session/list
+(FAKE_ACP_CAPS, comma-separated, narrows that: load, resume, list).
 """
 import asyncio
 import itertools
 import json
 import os
 import sys
+import uuid
 
 from acp import PROTOCOL_VERSION, run_agent
 from acp.schema import (
@@ -47,6 +52,30 @@ def _log(event, **kw):
             f.write(json.dumps({"event": event, "pid": os.getpid(), **kw}) + "\n")
 
 
+def _state_path():
+    return os.environ.get("FAKE_ACP_STATE")
+
+
+def _caps():
+    if not _state_path():
+        return set()
+    return set((os.environ.get("FAKE_ACP_CAPS") or "load,resume,list").split(","))
+
+
+def _load_state():
+    try:
+        with open(_state_path()) as f:
+            return json.load(f)
+    except (FileNotFoundError, TypeError):
+        return {}
+
+
+def _save_state(state):
+    if _state_path():
+        with open(_state_path(), "w") as f:
+            json.dump(state, f)
+
+
 class FakeAgent:
     def __init__(self):
         self.cancelled: dict[str, asyncio.Event] = {}
@@ -57,17 +86,56 @@ class FakeAgent:
 
     async def initialize(self, protocol_version, client_capabilities=None, client_info=None, **kw):
         _log("initialize", client=getattr(client_info, "name", None))
-        return InitializeResponse(protocol_version=PROTOCOL_VERSION, agent_capabilities=AgentCapabilities())
+        from acp.schema import SessionCapabilities, SessionListCapabilities, SessionResumeCapabilities
+        caps = _caps()
+        return InitializeResponse(protocol_version=PROTOCOL_VERSION, agent_capabilities=AgentCapabilities(
+            load_session="load" in caps,
+            session_capabilities=SessionCapabilities(
+                list=SessionListCapabilities() if "list" in caps else None,
+                resume=SessionResumeCapabilities() if "resume" in caps else None)))
 
     async def new_session(self, cwd, **kw):
-        sid = f"session-{next(_ids)}"
+        sid = f"session-{next(_ids)}" if not _state_path() else f"session-{uuid.uuid4().hex[:8]}"
         _log("new_session", session=sid, cwd=cwd)
+        if _state_path():
+            state = _load_state()
+            state[sid] = {"cwd": cwd, "prompts": 0}
+            _save_state(state)
         if os.environ.get("FAKE_ACP_MODES") == "none":
             return NewSessionResponse(session_id=sid)
         self.modes[sid] = "auto"
         return NewSessionResponse(session_id=sid, modes=SessionModeState(
             current_mode_id="auto",
             available_modes=[SessionMode(id=m, name=m) for m in ("default", "acceptEdits", "auto")]))
+
+    def _modes(self, sid):
+        self.modes[sid] = "auto"
+        return SessionModeState(current_mode_id="auto",
+                                available_modes=[SessionMode(id=m, name=m) for m in ("default", "acceptEdits", "auto")])
+
+    async def load_session(self, cwd, session_id, **kw):
+        from acp import RequestError
+        from acp.schema import LoadSessionResponse
+        _log("load_session", session=session_id)
+        if session_id not in _load_state():
+            raise RequestError.resource_not_found(session_id)
+        # a real agent replays the conversation as session/update notifications
+        await self._say(session_id, "(replayed history)")
+        return LoadSessionResponse(modes=self._modes(session_id))
+
+    async def resume_session(self, session_id, cwd, **kw):
+        from acp import RequestError
+        from acp.schema import ResumeSessionResponse
+        _log("resume_session", session=session_id)
+        if session_id not in _load_state():
+            raise RequestError.resource_not_found(session_id)
+        return ResumeSessionResponse(modes=self._modes(session_id))
+
+    async def list_sessions(self, cwd=None, cursor=None, **kw):
+        from acp.schema import ListSessionsResponse, SessionInfo
+        _log("list_sessions")
+        state = _load_state()
+        return ListSessionsResponse(sessions=[SessionInfo(session_id=s, cwd=v["cwd"]) for s, v in state.items()])
 
     async def set_session_mode(self, session_id, mode_id, **kw):
         _log("set_mode", session=session_id, mode=mode_id)
@@ -81,6 +149,16 @@ class FakeAgent:
     async def prompt(self, session_id, prompt, **kw):
         text = " ".join(b.text for b in prompt if getattr(b, "text", None))
         _log("prompt", session=session_id, text=text)
+        seen = 0
+        if _state_path():
+            state = _load_state()
+            entry = state.setdefault(session_id, {"cwd": "", "prompts": 0})
+            seen = entry["prompts"]
+            entry["prompts"] = seen + 1
+            _save_state(state)
+        if text == "history":
+            await self._say(session_id, str(seen))
+            return PromptResponse(stop_reason="end_turn")
         if text == "die":
             await self._say(session_id, "partial")
             os._exit(3)

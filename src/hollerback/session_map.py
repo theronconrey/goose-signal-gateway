@@ -1,21 +1,29 @@
 """
-Persistent mapping from Signal conversation → agent session ID.
+Persistent map from Signal conversation to agent session id (M3, G3.5).
 
-Not used by the gateway at the moment; kept for the ACP backend (M3).
+SessionStore keeps, per agent (its command and working directory), which ACP
+session each conversation (the sender's ACI) uses, so a gateway or agent
+restart can resume the conversation instead of starting over. Each call reads
+and writes the file under an exclusive flock (like pairing.json), so the file
+on disk is always the truth. Writes are atomic (tmp + rename), mode 0600.
 
-Backed by a JSON file. Atomic writes (tmp + rename). Loaded once at startup,
-kept in memory, flushed on every change.
-
-File is written mode 0o600 — contains phone numbers and session IDs.
+ConversationKey is used by approvals.py.
 """
 
-import asyncio
+import contextlib
+import fcntl
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+log = logging.getLogger(__name__)
+
+_VERSION = 1
+MAX_CONVERSATIONS = 1000  # per agent; the oldest entries go first
 
 
 @dataclass(frozen=True)
@@ -34,51 +42,66 @@ class ConversationKey:
         return cls(kind=kind, identifier=identifier)  # type: ignore[arg-type]
 
 
-class SessionMap:
+class SessionStore:
     def __init__(self, path: Path) -> None:
-        self._path = path
-        self._lock = asyncio.Lock()
-        self._data: dict[str, str] = {}
+        self._path = Path(path).expanduser()
 
-    @classmethod
-    async def load(cls, path: Path) -> "SessionMap":
-        """Load from disk (or start empty if file doesn't exist)."""
-        instance = cls(path)
-        if path.exists():
-            with open(path) as f:
-                instance._data = json.load(f)
-        return instance
-
-    async def get(self, key: ConversationKey) -> str | None:
-        async with self._lock:
-            return self._data.get(key.as_str())
-
-    async def set(self, key: ConversationKey, acp_session_id: str) -> None:
-        async with self._lock:
-            self._data[key.as_str()] = acp_session_id
-            self._flush()
-
-    async def delete(self, key: ConversationKey) -> None:
-        async with self._lock:
-            self._data.pop(key.as_str(), None)
-            self._flush()
-
-    async def all(self) -> dict[str, str]:
-        async with self._lock:
-            return dict(self._data)
-
-    def _flush(self) -> None:
-        """Atomic write: write to tmp file in same dir, then rename."""
+    @contextlib.contextmanager
+    def _locked(self):
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".session_map_")
+        lock = self._path.with_name(self._path.name + ".lock")
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _read(self) -> dict:
+        try:
+            raw = json.loads(self._path.read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            log.warning("Ignoring unreadable agent session file %s: %s", self._path, e)
+            return {}
+        agents = raw.get("agents") if isinstance(raw, dict) else None
+        if not isinstance(agents, dict):
+            return {}
+        return {a: {c: s for c, s in m.items() if isinstance(c, str) and isinstance(s, str)}
+                for a, m in agents.items() if isinstance(a, str) and isinstance(m, dict)}
+
+    def _write(self, agents: dict) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".agent_sessions_")
         try:
             with os.fdopen(fd, "w") as f:
-                json.dump(self._data, f)
+                json.dump({"version": _VERSION, "agents": agents}, f)
             os.chmod(tmp, 0o600)
             os.replace(tmp, self._path)
-        except Exception:
-            try:
+        except BaseException:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except OSError:
-                pass
             raise
+
+    def get(self, agent: str, conversation: str) -> str | None:
+        with self._locked():
+            return self._read().get(agent, {}).get(conversation)
+
+    def set(self, agent: str, conversation: str, session_id: str) -> None:
+        with self._locked():
+            agents = self._read()
+            m = agents.setdefault(agent, {})
+            m.pop(conversation, None)  # re-insert: newest last
+            m[conversation] = session_id
+            while len(m) > MAX_CONVERSATIONS:
+                del m[next(iter(m))]
+            self._write(agents)
+
+    def delete(self, agent: str, conversation: str, session_id: str | None = None) -> None:
+        """Forget the conversation's session (only if it is still session_id, when given)."""
+        with self._locked():
+            agents = self._read()
+            m = agents.get(agent, {})
+            if conversation in m and (session_id is None or m[conversation] == session_id):
+                del m[conversation]
+                self._write(agents)

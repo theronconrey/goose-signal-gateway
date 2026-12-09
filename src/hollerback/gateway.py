@@ -178,7 +178,11 @@ class Gateway:
             # Trust first: nothing below (dedup cache, buffer, receipts, MCP
             # agents) may be touched by an untrusted sender. The pairing store
             # takes a blocking file lock; keep it off the loop.
-            trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
+            try:
+                trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
+            except (PairingFileError, OSError) as e:
+                log.error("Trust check failed for %s, dropping message: %s", sender, e)
+                return  # fail closed
             if not trusted and self._pairing is None:
                 log.info("Dropping message from %s: not allowed by dm_policy %r",
                          sender, self._trust.policy)
@@ -195,7 +199,7 @@ class Gateway:
             if not trusted:
                 try:
                     code = await asyncio.to_thread(self._pairing.request_code, aci, number)
-                except PairingFileError as e:
+                except (PairingFileError, OSError) as e:
                     log.error("Cannot issue a pairing code for %s: %s", sender, e)
                     return
                 if code is None:

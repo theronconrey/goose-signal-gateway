@@ -365,13 +365,16 @@ class PrivacyAndAttributionTests(GateTestCase):
 
     def test_attest_rejects_phone_numbers_and_acis(self):
         for bad in ("gateway +12125550123 got it fine", "sender 11111111-2222-4333-8444-555555555555 ok",
-                    "sender 1111aaaa-... was trusted", "number (212) 555-0123 replied ok"):
+                    "sender 1111aaaa-... was trusted", "number (212) 555-0123 replied ok",
+                    "call 212 555 0123 later", "number 12125550123 seen", "aci 1111aaaa… matched",
+                    "aci 1111aaaa... matched"):
             code, out = self.gate("attest", "G1", "eyeball", "--evidence", bad)
             self.assertEqual(code, 2, bad)
             self.assertIn("redact", out)
 
     def test_attest_allows_dates_times_and_shas(self):
-        ok = "2026-12-08 21:30:45 at 991d4eb9cc, ts 1796782173510, owner confirmed receipt"
+        ok = ("2026-12-08 21:30:45 at 991d4eb9cc, sha 4b4d1d94 and 6f0be08d, ts 1796782173510, "
+              "version 0.2.0, host 127.0.0.1:7322, [gateway number] and [owner ACI] confirmed")
         self.assertEqual(self.gate("attest", "G1", "eyeball", "--evidence", ok)[0], 0)
 
     def test_attest_records_who_ran_it(self):

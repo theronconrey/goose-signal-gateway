@@ -249,3 +249,19 @@ async def test_unwritable_pairing_file_issues_no_code(tmp_path):
     await drive(gw, signal, [msg("+9999", "hi")])       # must not raise
     signal.send.assert_not_called()                      # no code the operator can't see
     assert gw._pairing._pending == {}
+
+
+async def test_pairing_store_oserror_drops_message_without_raising(tmp_path, monkeypatch):
+    # G1.GATE re-review F10: e.g. pairing dir made read-only after start
+    gw = build_gateway(tmp_path, dm_policy="pairing")
+    signal = mock_signal()
+
+    def denied(*_a, **_k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(gw._pairing, "request_code", denied)
+    await drive(gw, signal, [msg("+9999", "hi")])            # must not raise
+    monkeypatch.setattr(gw._trust, "is_trusted", denied)
+    await drive(gw, signal, [msg("+1111", "hi again", ts=2)])  # must not raise
+    signal.send.assert_not_called()
+    assert await gw._buffer.get() == []

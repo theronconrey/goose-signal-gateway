@@ -56,11 +56,14 @@ class GateError(Exception):
 # identifiers: phone numbers (7+ digits, optional +, separators allowed) or
 # Signal ACIs/UUIDs (also partial 8-hex prefixes followed by "-").
 _PII_PATTERNS = (
-    re.compile(r"\+\d[\d\s().-]{5,}\d"),                      # +E.164, any separators
-    re.compile(r"\(\d{3}\)\s*\d{3}[-.\s]\d{4}"),                 # (212) 555-0123
-    re.compile(r"\b\d{3}[-.]\d{3}[-.]\d{4}\b"),                    # 212-555-0123
-    re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"),
-    re.compile(r"\b[0-9a-fA-F]{8}-\.\.\."),
+    re.compile(r"\+\d[\d\s().-]{5,}\d"),                  # +E.164, any separators
+    re.compile(r"\(\d{3}\)\s*\d{3}[-.\s]\d{4}"),             # (212) 555-0123
+    re.compile(r"\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b"),            # 212-555-0123, 212 555 0123
+    re.compile(r"(?<![\d-])\b1?\d{10}\b(?![\d-])"),           # bare 10/11-digit numbers
+    re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"),          # full ACI / UUID
+    re.compile(r"\b[0-9a-fA-F]{8}(?:-\.\.\.|\.\.\.|…|-…)"),    # partial ACI: 8-hex + ellipsis
+    # Not flagged: a bare 8-hex prefix, which is indistinguishable from a
+    # short git SHA (receipts cite SHAs constantly).
 )
 
 

@@ -22,6 +22,7 @@ from .pairing import (
 from .message_buffer import MessageBuffer
 from .session_map import ConversationKey, SessionMap
 from .signal_client import IncomingMessage, SignalClient
+from .trust import TrustPolicy
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ class Gateway:
         signal_account: str,
         session_map_path: Path = DEFAULT_SESSION_MAP_PATH,
         pairing_path: Path = DEFAULT_PAIRING_PATH,
-        pairing_enabled: bool = True,
+        dm_policy: str = "pairing",
         allowed_users: list[str] | None = None,
         code_ttl_minutes: int = 60,
         home_conversation: str | None = None,
@@ -60,14 +61,16 @@ class Gateway:
         self._session_map_path = session_map_path
         self._home_conversation = home_conversation
 
-        self._pairing: PairingStore | None = None
-        if pairing_enabled:
+        pairing_store: PairingStore | None = None
+        if dm_policy == "pairing":
             from datetime import timedelta
-            self._pairing = PairingStore(
+            pairing_store = PairingStore(
                 path=pairing_path,
                 code_ttl=timedelta(minutes=code_ttl_minutes),
                 allowed_users=allowed_users,
             )
+        self._trust = TrustPolicy(dm_policy, allowed_users=allowed_users, pairing=pairing_store)
+        self._pairing: PairingStore | None = self._trust.pairing
 
         self._sessions: SessionMap | None = None
         self._conv_locks: dict[str, asyncio.Lock] = {}
@@ -268,11 +271,13 @@ class Gateway:
 
         key = ConversationKey(kind="dm", identifier=sender)
 
-        # Pending approval replies take priority
-        if self._approvals and await self._approvals.handle_reply(key, text):
-            return
-
-        if self._pairing and not self._pairing.is_approved(sender):
+        # Trust first: nothing below (approvals, buffer, receipts, agents) may
+        # see a message from an untrusted sender.
+        if not self._trust.is_trusted(sender):
+            if self._pairing is None:
+                log.info("Dropping message from %s: not allowed by dm_policy %r",
+                         sender, self._trust.policy)
+                return
             code = self._pairing.request_code(sender)
             if code is None:
                 reply = ALREADY_PENDING_MESSAGE
@@ -280,6 +285,10 @@ class Gateway:
                 reply = PAIRING_MESSAGE_TEMPLATE.format(code=code, ttl_minutes=self._pairing.ttl_minutes)
                 log.info("Pairing code %s issued for %s", code, sender)
             await self._signal.send(sender, reply)
+            return
+
+        # Pending approval replies take priority
+        if self._approvals and await self._approvals.handle_reply(key, text):
             return
 
         await self._buffer.append(sender, text, msg.timestamp)

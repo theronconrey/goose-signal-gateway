@@ -93,7 +93,7 @@ def start(ctx, account, detach, log_level):
         signal_account=acct,
         session_map_path=cfg.sessions.storage,
         pairing_path=cfg.pairing.storage,
-        pairing_enabled=(cfg.access.dm_policy == "pairing"),
+        dm_policy=cfg.access.dm_policy,
         allowed_users=cfg.access.allowed_users or None,
         code_ttl_minutes=cfg.pairing.code_ttl_minutes,
         home_conversation=cfg.home_conversation,

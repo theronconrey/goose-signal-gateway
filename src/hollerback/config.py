@@ -73,6 +73,19 @@ def normalize_signal_cli_port(port) -> int:
     return p
 
 
+DM_POLICIES = ("pairing", "allowlist", "open")
+
+
+def _dm_policy(value) -> str:
+    """access.dm_policy; missing means 'pairing'. Typos fail loudly instead of
+    silently changing who can reach the agent."""
+    if value is None or value == "":
+        return "pairing"
+    if value not in DM_POLICIES:
+        raise ValueError(f"access.dm_policy must be one of {', '.join(DM_POLICIES)}, got {value!r}")
+    return value
+
+
 def is_loopback_host(host: str) -> bool:
     """True for localhost and loopback IPs. Names that merely resolve to loopback
     are treated as remote, so the warning errs on the side of showing."""
@@ -213,7 +226,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
             manage_goosed=a.get("manage_goosed", False),
         ),
         access=AccessConfig(
-            dm_policy=ac.get("dm_policy", "pairing"),
+            dm_policy=_dm_policy(ac.get("dm_policy")),
             allowed_users=ac.get("allowed_users", []),
         ),
         pairing=PairingConfig(

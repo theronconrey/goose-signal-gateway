@@ -29,12 +29,12 @@ async def _stream(*notifs):
         yield n
 
 
-def build_gateway(tmp_path, pairing_enabled=False, **kwargs) -> Gateway:
+def build_gateway(tmp_path, dm_policy="open", **kwargs) -> Gateway:
     return Gateway(
         signal_account="+10000000000",
         session_map_path=tmp_path / "sessions.json",
         pairing_path=tmp_path / "pairing.json",
-        pairing_enabled=pairing_enabled,
+        dm_policy=dm_policy,
         **kwargs,
     )
 
@@ -148,7 +148,7 @@ async def test_two_messages_different_dms_concurrent(tmp_path):
 
 
 async def test_unknown_sender_triggers_pairing(tmp_path):
-    gw = build_gateway(tmp_path, pairing_enabled=True)
+    gw = build_gateway(tmp_path, dm_policy="pairing")
     signal = mock_signal()
     acp = mock_acp([])
 
@@ -253,3 +253,41 @@ async def test_provider_not_configured_sends_helpful_signal_message(tmp_path):
     sent = [c.args[1] for c in signal.send.call_args_list]
     assert any("not configured" in t.lower() for t in sent)
     assert not any("something went wrong" in t.lower() for t in sent)
+
+
+# ── dm_policy enforcement (G1.7) ──────────────────────────────────────────────
+
+async def test_allowlist_drops_unknown_sender(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="allowlist", allowed_users=["+1111"])
+    signal = mock_signal()
+    acp = mock_acp([chunk("should never be generated"), complete()])
+    await drive(gw, signal, acp, [msg("+9999", "hello?")])
+    signal.send.assert_not_called()
+    signal.send_read_receipt.assert_not_called()
+    signal.send_typing.assert_not_called()
+    acp.session_new.assert_not_called()
+    assert await gw._buffer.get() == []
+
+
+async def test_allowlist_accepts_listed_sender(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="allowlist", allowed_users=["+1111"])
+    signal = mock_signal()
+    await drive(gw, signal, None, [msg("+1111", "hi")])
+    buffered = await gw._buffer.get()
+    assert [m["phone_number"] for m in buffered] == ["+1111"]
+    signal.send_read_receipt.assert_called_once()
+
+
+async def test_open_policy_accepts_any_sender(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="open")
+    signal = mock_signal()
+    await drive(gw, signal, None, [msg("+9999", "hi")])
+    assert [m["phone_number"] for m in await gw._buffer.get()] == ["+9999"]
+
+
+async def test_pairing_policy_still_issues_codes(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="pairing")
+    signal = mock_signal()
+    await drive(gw, signal, None, [msg("+9999", "hi")])
+    assert await gw._buffer.get() == []
+    assert "pairing approve" in signal.send.call_args.args[1]

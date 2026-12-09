@@ -884,3 +884,6 @@ title = "parse_envelope excludes the gateway's own account by number only; also 
 
 [[backlog]]
 title = "gate.py find_pii flags Unicode code point ranges like U+2066-2069 as phone numbers (the +E.164 pattern); require no letter before the + (found in G2.5 review)"
+
+[[backlog]]
+title = "agent-sessions.json keeps entries under an old agent key (gateway account, agent command, cwd) forever after any of those change in config; prune keys not used by the current config at startup (found in G3.5 review)"

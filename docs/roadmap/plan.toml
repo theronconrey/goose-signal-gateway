@@ -515,3 +515,6 @@ title = "systemd/hollerback.service hardcodes ExecStart=/home/theron/Projects/Pe
 
 [[backlog]]
 title = "Dead config: logging.file is never wired to a handler; stream.* and sessions.storage are unused since G1.1 but setup still writes them (found in G1.1 review)"
+
+[[backlog]]
+title = "SECURITY: with no mcp.agents configured the MCP server runs without authentication; if mcp.host is not loopback anyone who can reach it can read messages and send as the gateway. Refuse to start (or warn loudly) when agents is empty, at least off loopback (found in G1.1 review)"

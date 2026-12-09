@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "hollerback-spike": {
+      "command": "python3",
+      "args": ["/home/theron/Projects/hollerback/spikes/channel/channel_spike.py"]
+    }
+  }
+}

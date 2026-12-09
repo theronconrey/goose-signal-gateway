@@ -185,16 +185,41 @@ async def test_start_logs_pairing_approvals_with_aci(tmp_path, caplog):
 
 
 async def test_run_loop_exits_after_stop(tmp_path):
-    # after stop(), the loop must not keep re-subscribing to the stream
+    # stop() lands while the stream is live: the loop must exit, not
+    # re-subscribe forever (the fake stream yields to the loop, so the old
+    # `while True` version times out instead of hanging the test)
     gw = build_gateway(tmp_path)
-    calls = []
+    subscribes = []
 
-    async def one_message():
-        calls.append(1)
-        yield msg("+1111", "hi", ts=len(calls))
+    async def stream():
+        subscribes.append(1)
+        for i in range(3):
+            await asyncio.sleep(0)
+            if i == 1:
+                gw._accepting = False  # stop() called mid-stream
+            yield msg("+1111", f"m{i}", ts=len(subscribes) * 10 + i)
 
     gw._signal = mock_signal()
-    gw._signal.subscribe = one_message
-    gw._accepting = False
+    gw._signal.subscribe = stream
     await asyncio.wait_for(gw._run_loop(), 1)
-    assert len(calls) <= 1
+    assert len(subscribes) == 1
+
+
+async def test_run_loop_exits_when_stopped_during_error_backoff(tmp_path, monkeypatch):
+    gw = build_gateway(tmp_path)
+
+    async def failing():
+        await asyncio.sleep(0)
+        gw._accepting = False      # stop() lands while the stream is failing
+        raise ConnectionError("down")
+        yield  # pragma: no cover
+
+    real_sleep = asyncio.sleep
+
+    async def no_sleep(_):
+        await real_sleep(0)
+
+    gw._signal = mock_signal()
+    gw._signal.subscribe = failing
+    monkeypatch.setattr("hollerback.gateway.asyncio.sleep", no_sleep, raising=False)
+    await asyncio.wait_for(gw._run_loop(), 1)

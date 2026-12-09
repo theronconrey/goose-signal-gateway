@@ -223,7 +223,7 @@ class SignalClient:
             self.status.mark_disconnected("stopped")
             raise
         except BaseException as e:
-            log.warning("signal-cli event stream failed: %s", e)
+            log.debug("signal-cli event stream failed: %s", e)  # caller logs at WARNING
             self.status.mark_disconnected(_error_category(e))
             raise
 

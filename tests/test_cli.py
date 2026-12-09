@@ -254,7 +254,7 @@ def test_setup_prints_channel_config_clients_work_as_printed(tmp_path, monkeypat
 def test_setup_prints_reply_allow_rule(tmp_path, monkeypatch):
     out, _, _ = run_setup(tmp_path, monkeypatch)
     settings = json_block(out, ".claude/settings.json")
-    # tool names are mcp__<server>__<tool>; the server is named hollerback above
+    # tool names are mcp__<server>__<tool>; the channel server is hollerback-channel
     assert settings == {"permissions": {"allow": ["mcp__hollerback-channel__reply"]}}
     assert "hollerback-channel" in json_block(out, ".mcp.json")["mcpServers"]
 

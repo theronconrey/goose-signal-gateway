@@ -40,7 +40,7 @@ If you already have an MCP client you like and want it on Signal, hollerback is 
 
 hollerback is one phone - a dedicated Signal number - with two use cases sharing one process and one contact list.
 
-**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`. hollerback never answers a message by itself: it waits in the buffer until an agent asks for it.
+**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`, or a running Claude Code session receives it as it arrives through the [channel](#claude-code-channel) and answers with `reply`. hollerback never answers a message by itself.
 
 **Use case 2: You (or an agent you're talking to) use the number to message people.** Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - connects via standard HTTP+Bearer auth and gets tools to send Signal messages, list trusted contacts, and read inbound traffic. Fully model-agnostic. Works today. Have an agent doing long-running work? It can message you direct when the work is complete.
 
@@ -63,6 +63,8 @@ One phone, two use cases. They share the trust policy, the contact pool, and the
 
 - ✅ works today
 - ❌ not done: hollerback never answers a message by itself; an agent reads and replies through the MCP tools
+
+Claude Code can also receive messages as they arrive, through the [channel](#claude-code-channel).
 
 hollerback itself sends the read receipt when it buffers a trusted message, whichever client reads it.
 
@@ -206,6 +208,18 @@ hollerback logs -f            # tail journald
 hollerback stop
 hollerback start              # foreground, for debugging
 ```
+
+---
+
+## Upgrading from 0.2.0 to 0.3.0
+
+0.3.0 adds the [Claude Code channel](#claude-code-channel). Existing MCP clients keep working.
+
+| What changed | What to do |
+|--------------|------------|
+| The gateway won't start with `mcp.enabled` and no `mcp.agents`; 0.2.0 ran the MCP server without authentication. | Add an agent key (`hollerback setup` creates one) or set `mcp.enabled: false`. |
+| New config key `access.owner` (optional): the Signal account ID allowed to answer the channel's permission requests. | Set it to use [phone approvals](#claude-code-channel). |
+| Ctrl-C and SIGTERM finish in-flight messages and send the "stopping" notice before exiting. | Nothing. |
 
 ---
 
@@ -394,7 +408,8 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 - **Pairing is the default for a reason.** An `open` DM policy puts messages from anyone with your bot number in front of your agents, along with whatever tools those agents have.
 - **Trust follows the Signal account.** Pairing approvals are keyed on the sender's ACI, so a reassigned phone number doesn't inherit them. `access.allowed_users` can only match by number; keep it current.
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
-- **Keep at least one key in `mcp.agents`.** If `mcp.agents` is empty, the MCP server runs without authentication. `hollerback setup` always creates a `default` key.
+- **The MCP server always needs a key.** The gateway refuses to start with MCP enabled and `mcp.agents` empty. `hollerback setup` always creates a `default` key.
+- **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and ignores `yes`/`no` replies from anyone else.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
 - **signal-cli key material** at `~/.local/share/signal-cli` (mode 0700). Do not expose it.
@@ -404,7 +419,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 ## What doesn't work yet
 
 - **Linux only** - the service commands use systemd user units.
-- **No push to agents** - hollerback buffers inbound messages; an agent sees them only when it calls `get_messages`. Nothing answers until an agent checks.
+- **Push to Claude Code only** - the channel pushes messages into a running Claude Code session. Other clients see a message only when they call `get_messages`, and nothing answers until an agent checks.
 - **Buffer is not persisted** - a gateway restart empties it.
 - **No group handling** - a group message is treated as a direct message from its sender. Replies go to the sender, not the group, and under `pairing` an untrusted group member gets a pairing code by direct message.
 - **Text only** - no voice, video, reactions, attachments.
@@ -423,12 +438,13 @@ Planned work, and the reasoning behind it, lives in [`docs/roadmap/`](docs/roadm
 ```
 src/hollerback/
 ├── approvals.py       # Signal-side yes/no approval prompt (not used by the gateway at the moment)
+├── channel.py         # Claude Code channel: stdio MCP, pushes messages, reply tool, permission relay
 ├── cli.py             # hollerback CLI entry point
 ├── config.py          # config model + YAML load/save
 ├── dedup.py           # message deduplication
 ├── gateway.py         # main loop: receive → trust check → buffer → read receipt
 ├── message_buffer.py  # in-memory per-sender message buffer
-├── mcp_server.py      # MCP HTTP server + per-agent Bearer auth
+├── mcp_server.py      # MCP HTTP server + per-agent Bearer auth, /events and /send for the channel
 ├── pairing.py         # sender pairing handshake, approvals keyed on ACI
 ├── session_map.py     # Signal conversation → session_id map (not used by the gateway at the moment)
 ├── signal_client.py   # signal-cli HTTP client (send, typing, receipts, SSE)

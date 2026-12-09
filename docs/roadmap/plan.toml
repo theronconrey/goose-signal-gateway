@@ -606,6 +606,11 @@ paths = ["src", "tests", "pyproject.toml"]
   run = "uv build --out-dir \"$(mktemp -d)\""
 
   [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "one Claude Code session on the 0.3.0 build, set up from setup's printed channel config: a Signal message arrives, Claude replies on Signal, one permission request approved from the phone and one denied"
+
+  [[goal.check]]
   id = "roll"
   kind = "manual"
   desc = "M3 has been rolled: G3.0 detailed the M3 goals and M3 is marked active"

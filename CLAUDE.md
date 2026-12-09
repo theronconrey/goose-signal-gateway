@@ -2,7 +2,7 @@
 
 ## What this is
 
-A Python service bridging Signal Messenger to AI agents via MCP. Inbound Signal messages from trusted senders are buffered; any MCP client (Claude CLI, Goose Desktop, Cursor, etc.) reads them and replies through the MCP tools. The gateway never replies on an agent's behalf and has no goosed or ACP client.
+A Python service bridging Signal Messenger to AI agents via MCP. Inbound Signal messages from trusted senders are buffered; any MCP client (Claude CLI, Goose Desktop, Cursor, etc.) reads them and replies through the MCP tools. Claude Code can also receive them as they arrive through the channel (below). The gateway never replies on an agent's behalf and has no goosed or ACP client.
 
 This is a proof-of-concept prototype.
 
@@ -60,6 +60,19 @@ The server uses the MCP streamable-HTTP transport. Every session requires a two-
 Tool outputs match their declared TypedDict schemas in `mcp_server.py`; `send_signal_message` always returns both `success` and `error`.
 
 **Sending to the owner:** The gateway's own Signal account is `daemon.account` in `config.yaml` — that is the *gateway's* number, not the owner's. The owner's number appears in `list_signal_contacts` once it is in `access.allowed_users` or paired. Always call `list_signal_contacts` first to find valid recipients.
+
+## Claude Code channel
+
+`hollerback channel` (`src/hollerback/channel.py`) is a stdio MCP server that
+Claude Code starts from `.mcp.json` (server name `hollerback-channel`). It
+follows the gateway's authenticated `GET /events` SSE stream, re-checks trust,
+and pushes each message as `notifications/claude/channel`. Its `reply` tool
+sends through `POST /send`, which shares `_send` (lint, trust) with
+`send_signal_message`. With `access.owner` set (an ACI), Claude Code's
+permission requests go to the owner on Signal and `yes <code>` / `no <code>`
+from the owner's ACI becomes the verdict. Research preview: launched with
+`--dangerously-load-development-channels server:hollerback-channel`,
+interactive sessions only. Decisions: `docs/roadmap/decisions/channel-spike.md`.
 
 ## Message formatting contract
 

@@ -123,6 +123,10 @@ def _allowed_users(value) -> list[str]:
 _E164 = re.compile(r"\+[1-9][0-9]{6,14}")  # 7-15 digits; e.g. Niue +6837012
 
 
+def is_e164(value) -> bool:
+    return isinstance(value, str) and bool(_E164.fullmatch(value))
+
+
 def is_loopback_host(host: str) -> bool:
     """True for localhost and loopback IPs. Names that merely resolve to loopback
     are treated as remote, so the warning errs on the side of showing."""

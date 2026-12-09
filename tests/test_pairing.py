@@ -348,3 +348,27 @@ def test_migrate_legacy_pending_code_keyed_by_aci_is_not_number_legacy(tmp_path)
     s = PairingStore(path)
     s.approve("ABCDEF")
     assert s.is_approved(ACI_A, None)
+
+
+# ── live-fix review: only UUID-shaped strings are ACIs ───────────────────────
+
+@pytest.mark.parametrize("junk", ["", " ", "15551234567", " +15551234567", "not-a-uuid"])
+def test_live_f1_f2_junk_legacy_entry_survives_write_and_reload(tmp_path, junk):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": [junk, ACI_A], "pending": [
+        {"code": "ABCDEF", "source": junk, "issued_at": 0, "expires_at": 9e12}]}))
+    s = PairingStore(path)
+    assert (ACI_A, None) in s.list_approved()
+    assert all(a != junk for a, _ in s.list_approved())   # never an ACI approval
+    s.request_code(ACI_C, None)                           # force a write
+    PairingStore(path)                                    # reload must not fail
+    assert not PairingStore(path).is_approved(junk, None)
+
+
+def test_live_f2_junk_legacy_entry_not_offered_to_agents(tmp_path):
+    from hollerback.trust import TrustPolicy
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"approved": ["15551234567", "+15550001111", ACI_A], "pending": []}))
+    contacts = TrustPolicy("pairing", pairing=PairingStore(path)).contacts()
+    numbers = {c["number"] for c in contacts}
+    assert "15551234567" not in numbers and "+15550001111" in numbers

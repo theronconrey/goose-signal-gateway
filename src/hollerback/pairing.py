@@ -11,6 +11,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import secrets
 import string
 import tempfile
@@ -20,6 +21,9 @@ from datetime import timedelta
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+# Signal ACIs are UUIDs (signal-cli envelope sourceUuid)
+_ACI = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 @dataclass
@@ -310,10 +314,12 @@ class PairingStore:
                     # 0.1.x stored `sourceNumber or source`: a phone number, or
                     # the sender's ACI when they hide their number (the Signal
                     # default). An ACI is already a stable identity.
-                    if entry.startswith("+"):
-                        legacy.add(entry)
-                    else:
+                    if _ACI.fullmatch(entry):
                         approved[entry] = None
+                    else:
+                        # a number, or junk 0.1.x copied from an unvalidated
+                        # allowlist: only an exact number match can ever claim it
+                        legacy.add(entry)
                     continue
                 aci, num = entry["aci"], entry.get("number")
                 if not isinstance(aci, str) or not aci or not (num is None or isinstance(num, str)):
@@ -324,7 +330,9 @@ class PairingStore:
             pending = {}
             for p in data.get("pending", []):
                 pc = PendingCode(**p)
-                if "number" not in p and pc.source.startswith("+"):
+                if "number" not in p and not _ACI.fullmatch(pc.source):
+                    if not pc.source.startswith("+"):
+                        continue  # 0.1.x code for an unidentifiable sender: drop it
                     pc.legacy = True  # 0.1.x pending code keyed by phone number
                 pending[pc.code] = pc
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:

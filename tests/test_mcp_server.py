@@ -379,8 +379,29 @@ async def test_all_tool_outputs_match_declared_schemas(tmp_path):
         ("send_signal_message", {"phone_number": "+9999", "message": "nope"}),     # refusal
         ("send_signal_message", {"phone_number": "+2222", "message": "# heading"}),  # lint
     ]
-    for name, args in calls:
-        result = await mcp.call_tool(name, args)
+    # ambiguous number: two paired accounts stored with the same number
+    import json as _json
+    amb = tmp_path / "amb.json"
+    amb.write_text(_json.dumps({"approved": [{"aci": "aci-A", "number": "+3333"},
+                                             {"aci": "aci-B", "number": "+3333"}], "pending": []}))
+    amb_mcp = build_mcp_server(signal_account=GATEWAY, trust=TrustPolicy("pairing", pairing=PairingStore(amb)),
+                               signal_client=signal, message_buffer=buffer, agents=[],
+                               host="127.0.0.1", port=7322)
+    # signal-cli failure on send, and the open policy
+    failing = MagicMock(send=AsyncMock(side_effect=RuntimeError("boom")), status=StreamStatus())
+    fail_mcp = build_mcp_server(signal_account=GATEWAY, trust=trust, signal_client=failing,
+                                message_buffer=buffer, agents=[], host="127.0.0.1", port=7322)
+    open_mcp = build_mcp_server(signal_account=GATEWAY, trust=TrustPolicy("open"), signal_client=signal,
+                                message_buffer=buffer, agents=[], host="127.0.0.1", port=7322)
+    extra = [
+        (amb_mcp, "send_signal_message", {"phone_number": "+3333", "message": "hi"}),
+        (fail_mcp, "send_signal_message", {"phone_number": "+2222", "message": "hi"}),
+        (open_mcp, "list_signal_contacts", {}),
+        (open_mcp, "get_messages", {}),
+        (open_mcp, "get_signal_identity", {}),
+    ]
+    for server, name, args in [(mcp, n, a) for n, a in calls] + extra:
+        result = await server.call_tool(name, args)
         structured = result[1] if isinstance(result, tuple) else None
         assert structured is not None, f"{name} returned no structured output"
         jsonschema.validate(structured, schemas[name])

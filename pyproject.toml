@@ -39,6 +39,7 @@ hollerback = "hollerback.cli:main"
 [dependency-groups]
 dev = [
     "hatchling>=1.29.0",
+    "jsonschema>=4.26",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.3.0",
     "respx>=0.23.1",

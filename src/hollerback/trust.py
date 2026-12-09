@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 
 from .config import DM_POLICIES as POLICIES
+from .config import is_e164
 from .pairing import PairingStore
 
 log = logging.getLogger(__name__)
@@ -51,8 +52,8 @@ class TrustPolicy:
         out = [{"number": n, "aci": None, "source": "config"} for n in sorted(self._allowed)]
         if self.pairing is not None:
             for aci, number in self.pairing.list_approved():
-                if aci is None and number in self._allowed:
-                    continue
+                if aci is None and (number in self._allowed or not is_e164(number)):
+                    continue  # duplicate of config, or 0.1.x junk that isn't a number
                 out.append({"number": number, "aci": aci, "source": "pairing"})
         return out
 

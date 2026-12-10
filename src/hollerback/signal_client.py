@@ -44,6 +44,13 @@ class IncomingMessage:
     sender_number: str | None
     text: str
     timestamp: int
+    # Set for a message in a Signal group (dataMessage.groupInfo); None for a DM.
+    group_id: str | None = None
+    group_name: str | None = None
+    # ACIs @mentioned in the text, and the ACI of the quoted message's author
+    # (a reply), so the gateway can tell when a group message addresses it.
+    mentions: tuple[str, ...] = ()
+    quote_author: str | None = None
 
     @property
     def sender(self) -> str:
@@ -91,7 +98,8 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
     recognised by its number and, when known, its ACI (the number can be
     hidden). Envelopes without sourceUuid are rejected: without a stable
     identity there is nothing safe to trust."""
-    text = (env.get("dataMessage") or {}).get("message") or ""
+    data = env.get("dataMessage") or {}
+    text = data.get("message") or ""
     if not text:
         return None
     number = env.get("sourceNumber") or None
@@ -104,8 +112,16 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
         log.warning("Dropping message without sourceUuid (number %s): cannot identify sender",
                     number or "hidden")
         return None
+    group = data.get("groupInfo") or {}
+    mentions = tuple(m["uuid"] for m in data.get("mentions") or []
+                     if isinstance(m, dict) and m.get("uuid"))
+    quote = data.get("quote") or {}
     return IncomingMessage(sender_aci=aci, sender_number=number, text=text,
-                           timestamp=env.get("timestamp", 0))
+                           timestamp=env.get("timestamp", 0),
+                           group_id=group.get("groupId") or None,
+                           group_name=group.get("groupName") or None,
+                           mentions=mentions,
+                           quote_author=quote.get("authorUuid") or None)
 
 
 class SignalClient:

@@ -498,3 +498,35 @@ async def test_shutdown_runs_stop_cancel_of_stop_is_not_swallowed(tmp_path, fake
     with pytest.raises(asyncio.CancelledError):
         await stopper
     assert not fake_signal.closed
+
+
+# ── groups (G5.1) ────────────────────────────────────────────────────────────
+
+GROUP_ID = "Z3JvdXAtaWQtZm9yLXRlc3RzLW9ubHktMDAwMDAwMDA="
+
+
+def group_msg(sender, text, ts=1234):
+    return IncomingMessage(sender_aci=aci(sender), sender_number=sender, text=text,
+                           timestamp=ts, group_id=GROUP_ID, group_name="Test group")
+
+
+async def test_group_never_pairs(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="pairing")
+    signal = mock_signal()
+    await drive(gw, signal, [group_msg("+9999", "hello")])
+    signal.send.assert_not_called()
+    signal.send_read_receipt.assert_not_called()
+    assert await gw._buffer.get() == []
+    assert gw._pairing.list_pending() == []
+
+
+async def test_group_not_handled_as_dm(tmp_path):
+    gw = build_gateway(tmp_path, dm_policy="pairing", allowed_users=["+1111"])
+    signal = mock_signal()
+    await drive(gw, signal, [group_msg("+1111", "hello")])
+    assert await gw._buffer.get() == []
+    signal.send.assert_not_called()
+    signal.send_read_receipt.assert_not_called()
+    # the same sender's DM is still handled
+    await drive(gw, signal, [msg("+1111", "hello dm", ts=99)])
+    assert [m["text"] for m in await gw._buffer.get()] == ["hello dm"]

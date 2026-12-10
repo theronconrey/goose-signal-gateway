@@ -166,3 +166,25 @@ async def test_own_aci_lookup_uses_short_timeout():
     await c.fetch_own_aci()
     assert c._rpc.await_args.kwargs["timeout"] == OWN_ACI_TIMEOUT <= 5
     await c.close()
+
+
+# ── groups (G5.1) ────────────────────────────────────────────────────────────
+
+GROUP_ID = "Z3JvdXAtaWQtZm9yLXRlc3RzLW9ubHktMDAwMDAwMDA="
+
+
+def test_group_envelope_parsed():
+    m = parse_envelope({"timestamp": 9, "sourceUuid": ACI_A, "dataMessage": {
+        "message": "￼ hello",
+        "groupInfo": {"groupId": GROUP_ID, "groupName": "Test group", "type": "DELIVER"},
+        "mentions": [{"uuid": ACI_B, "start": 0, "length": 1}, {"start": 2}],
+        "quote": {"id": 3, "authorUuid": ACI_B, "text": "earlier"},
+    }}, ACCOUNT)
+    assert (m.group_id, m.group_name) == (GROUP_ID, "Test group")
+    assert m.mentions == (ACI_B,)
+    assert m.quote_author == ACI_B
+
+
+def test_group_envelope_parsed_dm_has_no_group():
+    m = parse_envelope(env(sourceUuid=ACI_A), ACCOUNT)
+    assert (m.group_id, m.group_name, m.mentions, m.quote_author) == (None, None, (), None)

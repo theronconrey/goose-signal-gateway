@@ -385,8 +385,12 @@ class Channel:
         # the gateway already filtered; check again here, the last hop before Claude
         if m.get("group_id"):
             # never a permission answer: those are DM-only
-            if (self._groups is not None and self._groups.is_trusted(m["group_id"])
-                    and self._trust.is_trusted(m["aci"], m.get("phone_number"))):
+            # the owner and contacts: still trusted here, and the group is
+            # trusted or (the gateway checked live when it sent this) the
+            # owner is a member, which /events reports as role owner/contact
+            if self._trust.is_trusted(m["aci"], m.get("phone_number")) and (
+                    (self._groups is not None and self._groups.is_trusted(m["group_id"]))
+                    or m.get("role") in ("owner", "contact")):
                 if m.get("role") == "guest":
                     m = {**m, "role": "contact"}  # trusted on their own now
                 return channel_notification(m)

@@ -328,12 +328,12 @@ Numbers in `access.allowed_users` are trusted straight from config and are not w
 
 ## Groups
 
-hollerback ignores Signal groups until you trust one. In a trusted group, a message counts only when **both** are true:
+Trust follows people, not groups. A group message counts only when **both** are true:
 
-- **The sender is trusted on their own**: paired, or in `access.allowed_users`. Anyone in a group can add people, so trusting a group never trusts its members. Under `dm_policy: open` everyone counts as trusted, so any member of a trusted group who addresses the gateway is heard; the gateway and `groups trust` warn about this.
+- **The sender is someone hollerback talks with, and the group is open to them.** You (`access.owner`) and your contacts (paired, or in `access.allowed_users`) are heard in any group you are currently a member of, and in groups you've trusted with `groups trust` (for groups you're not in). [Guests](#guests) are heard only in groups you're in. Anyone in a group can add people, so being in a group never makes anyone trusted. Under `dm_policy: open` everyone counts as trusted, so there your membership opens a group only for you and your guests, and any member of a trusted group who addresses the gateway is heard; the gateway and `groups trust` warn about this.
 - **It addresses the gateway**: it @mentions the gateway's Signal account, replies to (quotes) one of the gateway's messages, or starts with `access.group_prefix` if you set one (for example `hb`; the prefix is removed from the text).
 
-Everything else in the group is dropped silently: no reply, read receipt or pairing code, and nothing reaches an MCP client, the Claude Code channel or an agent. The decisions behind this are in [`docs/roadmap/decisions/groups.md`](docs/roadmap/decisions/groups.md).
+Everything else in the group is dropped silently: no reply, read receipt or pairing code, and nothing reaches an MCP client, the Claude Code channel or an agent. Whether you're a member is checked live with signal-cli (cached for 15 seconds); if that fails, only trusted groups work. The decisions behind this are in [`docs/roadmap/decisions/groups.md`](docs/roadmap/decisions/groups.md) and [`decisions/guests.md`](docs/roadmap/decisions/guests.md).
 
 ```bash
 hollerback groups list            # the account's groups: id, name, trusted or not
@@ -345,9 +345,9 @@ hollerback groups untrust <id>    # stop trusting it
 
 Where group messages go:
 
-- **MCP clients:** `get_messages` returns them with `group_id` and `group_name`; answer with `send_group_message(group_id, message)`. `list_signal_groups` lists the trusted groups.
+- **MCP clients:** `get_messages` returns them with `group_id`, `group_name` and `role`; answer with `send_group_message(group_id, message)`. `list_signal_groups` lists the groups you can answer in.
 - **Claude Code channel:** they arrive with `chat_id` `group:<id>` and a `group_name`; the `reply` tool sends to the whole group.
-- **Agent backends:** each trusted group is its own agent conversation (own session, own queue). The agent is told who wrote each message and that its reply goes to the whole group. If the agent asks to use a tool, the approval request goes to the owner's direct messages, never to the group, and a `yes <code>` sent in a group doesn't count.
+- **Agent backends:** each group is its own agent conversation (own session, own queue). The agent is told who wrote each message and that its reply goes to the whole group. If the agent asks to use a tool, the approval request goes to the owner's direct messages, never to the group, and a `yes <code>` sent in a group doesn't count.
 
 Everyone in the group reads the replies, including members the gateway doesn't trust. Mentions of other members reach the agent as `@someone`: signal-cli only gives their phone number, which they haven't shared with you. A group's name is chosen by its members, so it is shown as untrusted text.
 
@@ -358,7 +358,7 @@ Everyone in the group reads the replies, including members the gateway doesn't t
 A **guest** is someone you trust only in Signal groups you're in, with a list of tools approved for them. Contacts (paired or in `access.allowed_users`) are trusted in direct messages; guests never are. The decisions behind this are in [`docs/roadmap/decisions/guests.md`](docs/roadmap/decisions/guests.md).
 
 - **Only in groups you're in.** A guest is heard in a group when you (`access.owner`) and they are both current members, checked live with signal-cli, and only when they address the gateway (as in [Groups](#groups)). The group doesn't have to be trusted with `groups trust`; your membership is the lock. If signal-cli can't say who is in the group, guests aren't heard.
-- **Never in direct messages.** A guest who messages the gateway directly is treated like any stranger.
+- **Never in direct messages.** A guest who messages the gateway directly gets one plain reply, "I only talk with you in the groups we share. Mention me there.", at most every 10 minutes. No pairing code, and nothing reaches an agent.
 - **Approved tools.** A guest has a list of tool kinds (`read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`). With an agent backend, when the agent asks to use a tool during a guest's turn and its kind is on that guest's list, it is allowed once without asking you, and the gateway logs it. Any other tool, or one with no kind, comes to your direct messages as an approval request that names the guest. Nothing is ever allowed "always". The Claude Code channel and MCP clients get no automatic approvals: their permission requests aren't tied to one sender's turn. The agent says which kind each tool is, not the guest; but a guest can still talk the agent into things, so approve only kinds you'd be happy for anyone in that group to trigger through them. Kinds are broad: with claude-agent-acp, `other` covers every tool it can't classify, including **all MCP tools** the agent has; `think` includes starting subagents; `execute` runs commands. `read` and `search` are the cautious choices.
 
 ```bash
@@ -370,7 +370,7 @@ hollerback guests remove <number-or-aci>                    # stop
 
 A number is turned into the person's Signal account through your groups' member lists, then signal-cli's known contacts; if that isn't certain, use their ACI. Guests are stored in `guests.storage` (default `~/.local/state/hollerback/guests.json`), and a running gateway applies changes at once. Removing a guest, or either of you leaving the group, stops their queued agent turns and withholds what they sent.
 
-Guest messages carry `role: "guest"` (MCP `get_messages`, `/events`, and the channel's meta; group messages from others are `"owner"` or `"contact"`). Agents are told the sender is a guest. `list_signal_groups` and `send_group_message` also cover a group that isn't trusted while a guest's message from it is still visible, so agents can answer; a guest in one group never opens your other groups.
+Guest messages carry `role: "guest"` (MCP `get_messages`, `/events`, and the channel's meta; group messages from others are `"owner"` or `"contact"`). Agents are told the sender is a guest. `list_signal_groups` and `send_group_message` also cover a group that isn't trusted while a message from someone heard there is still visible, so agents can answer; a group where nobody spoke to the gateway stays closed to them.
 
 ---
 
@@ -490,7 +490,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 | `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
 | `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`, by number or `aci` |
 | `get_messages(phone_number?, since?, group_id?)` | Buffered inbound messages from currently trusted senders, in direct messages and trusted groups; filter by number, `aci`, timestamp (ms) or group |
-| `list_signal_groups` | Trusted groups (see [Groups](#groups)), plus groups with a visible [guest](#guests) message, each with `group_id` and `name` |
+| `list_signal_groups` | Trusted groups (see [Groups](#groups)), plus other groups with a visible message, each with `group_id` and `name` |
 | `send_group_message(group_id, message)` | Send to one of those groups |
 
 **Fields:** contacts have `phone_number` (`null` if hidden), `aci` and `source`. Messages have `phone_number`, `aci`, `text`, `timestamp`, `seq`, `group_id`, `group_name` and `role` (these three are `null` for a direct message; `role` is `owner`, `contact` or `guest`). On a group message `phone_number` is always `null`, so an agent can't repeat a member's number in the group; the Claude Code channel likewise leaves out `sender_number` for group messages. `send_signal_message` returns `success` and `error` (`null` on success). `get_signal_identity` reports `signal_connected`, `last_signal_event_ms`, `last_signal_error` and `buffered_messages`; `signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting), and `last_signal_error` says why.

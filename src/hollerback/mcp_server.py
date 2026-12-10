@@ -255,9 +255,11 @@ def build_mcp_server(
     async def _classifier(msgs: list[dict]):
         """Who may be seen right now, for one batch: a function entry -> role
         ('owner'/'contact'/'guest' for a group message, 'contact' for a DM)
-        or None if withheld. A group message is seen if its group is trusted
-        and its sender is trusted on their own (M5), or its sender is a guest
-        and they and the owner are both members of the group (M6)."""
+        or None if withheld. Trust follows people (decisions/guests.md, 3 and
+        7): in a group, the owner and contacts are seen if the group is
+        trusted or the owner is a current member (under dm_policy open, the
+        owner's membership counts for the owner only); a guest if the owner
+        and the guest are both members. Strangers never."""
         group_ids = await _trusted_group_ids()
         if trust.policy == "open":
             sender_ok = lambda m: True
@@ -266,36 +268,41 @@ def build_mcp_server(
             acis = {c["aci"] for c in contacts if c["aci"]}
             config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
             sender_ok = lambda m: m["aci"] in acis or m["phone_number"] in config_numbers
-        # the guest check needs signal-cli's member list: only look it up when
-        # some group message in this batch isn't already seen on the M5 path
-        needs_guest = guest_access is not None and any(
+        owner = guest_access.owner if guest_access is not None else None
+        # membership needs signal-cli: only look it up when some group entry
+        # in this batch isn't already seen through a trusted group
+        needs_members = guest_access is not None and any(
             m.get("group_id") is not None and not (m["group_id"] in group_ids and sender_ok(m))
             for m in msgs)
-        guest_of = await guest_access.snapshot() if needs_guest else (lambda gid, aci: None)
+        snap = await guest_access.snapshot() if needs_members else None
 
         def role_of(m):
             gid = m.get("group_id")
             if gid is None:
                 return "contact" if sender_ok(m) else None
-            if gid in group_ids and sender_ok(m):
-                return m.get("role") if m.get("role") in ("owner", "contact") else "contact"
-            if guest_of(gid, m["aci"]) is not None:
+            is_owner = bool(owner and m["aci"].lower() == owner)
+            if sender_ok(m):
+                opened = gid in group_ids or (
+                    snap is not None and snap.owner_in(gid) and (is_owner or trust.policy != "open"))
+                if opened:
+                    return "owner" if is_owner else "contact"
+            if snap is not None and snap.guest(gid, m["aci"]) is not None:
                 return "guest"
-            return None  # group or sender no longer trusted: withhold what was buffered
+            return None  # not heard there now: withhold what was buffered
         return role_of
 
     async def _guest_groups() -> frozenset[str]:
-        """Untrusted groups agents may answer in: those with a guest's message
-        that is visible now (buffered, and the guest, the owner and the group
-        membership still check out). Not every group the owner shares with
-        some guest: a guest in one group must not open the others."""
-        if guest_access is None:
-            return frozenset()
+        """Untrusted groups agents may answer in: those with a message that
+        is visible now (from someone still heard there). Not every group the
+        owner is in: only where someone actually spoke to the gateway
+        (decisions/guests.md, 6 and 7)."""
         entries = [m for m in await message_buffer.get() if m.get("group_id") is not None]
-        if not entries:
+        if not entries or guest_access is None:
             return frozenset()
         role_of = await _classifier(entries)
-        return frozenset(m["group_id"] for m in entries if role_of(m) == "guest")
+        trusted = await _trusted_group_ids()
+        return frozenset(m["group_id"] for m in entries
+                         if m["group_id"] not in trusted and role_of(m) is not None)
 
     async def _visible(msgs: list[dict]) -> list[dict]:
         """The messages an agent may see right now. Each is a copy with
@@ -366,8 +373,8 @@ def build_mcp_server(
         """
         List the Signal groups this gateway may answer in.
 
-        These are the trusted groups, plus any other group with a guest's
-        message you can still see (get_messages), so you can answer them. They are the only valid
+        These are the trusted groups, plus any other group with a message
+        you can still see (get_messages), so you can answer it. They are the only valid
         targets for send_group_message. name is the group's title, set by its
         members (untrusted text), or None if signal-cli can't say right now.
         """

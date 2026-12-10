@@ -10,6 +10,7 @@ itself; it only sends pairing codes, read receipts and start/stop notices.
 """
 
 import asyncio
+import time
 import contextlib
 import logging
 from pathlib import Path
@@ -40,6 +41,9 @@ DEFAULT_PAIRING_PATH = _STATE / "pairing.json"
 
 
 GROUP_PREFIX = "group:"  # agent conversation id of a Signal group: "group:<group id>"
+
+GUEST_DM_MESSAGE = "I only talk with you in the groups we share. Mention me there."
+GUEST_DM_REPLY_INTERVAL = 600.0  # seconds between two such replies to one guest
 
 OPEN_GROUPS_WARNING = ("dm_policy is open and groups are trusted: under open everyone counts as "
                        "trusted, so ANY member of a trusted group who addresses the gateway is heard")
@@ -94,6 +98,8 @@ class Gateway:
         self._guests = guests
         self._owner = owner.lower() if owner else None
         self._guest_access_obj = None  # built on first use, once the Signal client exists
+        self._guest_dm_replied: dict[str, float] = {}  # guest aci -> monotonic time of last reply
+        self._clock = time.monotonic
 
         pairing_store: PairingStore | None = None
         if dm_policy == "pairing":
@@ -327,7 +333,12 @@ class Gateway:
             except (PairingFileError, OSError) as e:
                 log.error("Trust check failed for %s, dropping message: %s", sender, e)
                 return  # fail closed
-            if not trusted and self._pairing is None:
+            # a guest is never heard in a DM (decisions/guests.md, 8): they get
+            # one plain reply now and then instead of a pairing code
+            reply_to_guest = await self._guest_dm_reply(aci, sender) if not trusted else None
+            if reply_to_guest == "":
+                return  # replied to this guest recently
+            if reply_to_guest is None and not trusted and self._pairing is None:
                 log.info("Dropping message from %s: not allowed by dm_policy %r",
                          sender, self._trust.policy)
                 return
@@ -339,8 +350,10 @@ class Gateway:
 
             log.info("Signal ← %s: %r", sender, text[:80])
 
-            pairing_reply = None
-            if not trusted:
+            pairing_reply = reply_to_guest
+            if reply_to_guest is not None:
+                pass  # nothing buffered, no pairing code
+            elif not trusted:
                 try:
                     code = await asyncio.to_thread(self._pairing.request_code, aci, number)
                 except (PairingFileError, OSError) as e:
@@ -371,8 +384,30 @@ class Gateway:
                 await self._signal.send_read_receipt(aci, [msg.timestamp])
         except Exception as e:
             log.warning("Could not send %s to %s: %s",
-                        "pairing code" if pairing_reply is not None else "read receipt", sender, e)
+                        "a reply" if pairing_reply is not None else "read receipt", sender, e)
 
+
+    async def _guest_dm_reply(self, aci: str, sender: str) -> str | None:
+        """For an untrusted sender's DM: GUEST_DM_MESSAGE if they are a guest,
+        "" if a guest already got it in the last GUEST_DM_REPLY_INTERVAL, None
+        if they are not a guest (normal stranger handling)."""
+        if self._guests is None:
+            return None
+        try:
+            guest = await asyncio.to_thread(self._guests.get, aci)
+        except Exception as e:
+            log.error("Guest lookup failed for %s: %s", sender, e)
+            return None
+        if guest is None:
+            return None
+        now = self._clock()
+        last = self._guest_dm_replied.get(guest.aci)
+        if last is not None and now - last < GUEST_DM_REPLY_INTERVAL:
+            log.debug("Guest %s sent a DM; the groups-only reply was sent recently", sender)
+            return ""
+        self._guest_dm_replied[guest.aci] = now
+        log.info("Guest %s sent a DM: not heard, sending the groups-only reply", sender)
+        return GUEST_DM_MESSAGE
 
     def _guest_access(self):
         """GuestAccess over this gateway's Signal client (built lazily: the
@@ -384,25 +419,33 @@ class Gateway:
         return self._guest_access_obj
 
     async def _group_role(self, group_id: str, aci: str, number: str | None) -> str | None:
-        """Who this sender is in this group right now: 'owner' or 'contact'
-        (trusted group and trusted on their own, the M5 rule), 'guest' (a
-        guest, with the owner and them both current members), or None (not
-        heard). Fails closed."""
-        if self._groups is not None:
-            try:
-                group_ok = await asyncio.to_thread(self._groups.is_trusted, group_id)
-            except Exception as e:
-                log.error("Group trust check failed, treating it as untrusted: %s", e)
-                group_ok = False
-            if group_ok:
-                try:
-                    trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
-                except (PairingFileError, OSError) as e:
-                    log.error("Trust check failed for %s, treating as untrusted: %s", aci, e)
-                    trusted = False
-                if trusted:
-                    return "owner" if self._owner and aci.lower() == self._owner else "contact"
+        """Who this sender is in this group right now, or None (not heard).
+        Fails closed. Trust follows people (decisions/guests.md, 3 and 7):
+
+        - 'owner' or 'contact': trusted on their own, and the group is trusted
+          (access.trusted_groups) or the owner is a current member. Under
+          dm_policy open, where everyone counts as trusted, the owner's
+          membership opens a group only for the owner.
+        - 'guest': in guests.json, and the owner and they are both members.
+        """
+        try:
+            trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
+        except (PairingFileError, OSError) as e:
+            log.error("Trust check failed for %s, treating as untrusted: %s", aci, e)
+            trusted = False
+        is_owner = bool(self._owner and aci.lower() == self._owner)
         access = self._guest_access()
+        if trusted:
+            group_ok = False
+            if self._groups is not None:
+                try:
+                    group_ok = await asyncio.to_thread(self._groups.is_trusted, group_id)
+                except Exception as e:
+                    log.error("Group trust check failed, treating it as untrusted: %s", e)
+            if not group_ok and access is not None and (is_owner or self._trust.policy != "open"):
+                group_ok = await access.owner_member(group_id)
+            if group_ok:
+                return "owner" if is_owner else "contact"
         if access is not None and await access.check(group_id, aci) is not None:
             return "guest"
         return None

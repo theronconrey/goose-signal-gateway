@@ -233,23 +233,25 @@ def _dm(text="hi"):
     return IncomingMessage(sender_aci=GUEST, sender_number=GUEST_NUMBER, text=text, timestamp=5)
 
 
-async def test_guest_not_dm_pairing_gets_code(tmp_path):
+async def test_guest_not_dm_pairing(tmp_path):
+    # never heard in a DM; since G6.5 the reply is the plain groups-only line
+    from hollerback.gateway import GUEST_DM_MESSAGE
     GuestStore(tmp_path / "guests.json").add(GUEST, GUEST_NUMBER, "read,edit")
     g = _gateway(tmp_path, "pairing")
     await g._handle(_dm())
     assert await g._buffer.get() == []  # not buffered
     g._signal.send_read_receipt.assert_not_called()
-    g._signal.send.assert_awaited_once()  # the pairing code, as for any stranger
-    assert g._signal.send.await_args.args[0] == GUEST
-    assert g._pairing.list_pending()[0].source == GUEST
+    g._signal.send.assert_awaited_once_with(GUEST, GUEST_DM_MESSAGE)
+    assert g._pairing.list_pending() == []  # no pairing code
 
 
-async def test_guest_not_dm_allowlist_dropped(tmp_path):
+async def test_guest_not_dm_allowlist(tmp_path):
+    from hollerback.gateway import GUEST_DM_MESSAGE
     GuestStore(tmp_path / "guests.json").add(GUEST, GUEST_NUMBER, "read")
     g = _gateway(tmp_path, "allowlist")
     await g._handle(_dm())
     assert await g._buffer.get() == []
-    g._signal.send.assert_not_called()
+    g._signal.send.assert_awaited_once_with(GUEST, GUEST_DM_MESSAGE)
     g._signal.send_read_receipt.assert_not_called()
 
 

@@ -91,20 +91,21 @@ async def test_guest_group_heard_unaddressed_dropped(tmp_path):
     g._signal.send.assert_not_called()
 
 
-async def test_guest_group_heard_stranger_and_contact_rules_unchanged(tmp_path):
+async def test_guest_group_heard_stranger_never(tmp_path):
     g, _ = build(tmp_path)
     await g._handle(gmsg(STRANGER, "hi", 1))  # not a guest: silent, no pairing code
-    await g._handle(gmsg(CONTACT, "hi", 2))   # a contact in an untrusted group: M5 rule
     assert await g._buffer.get() == []
     g._signal.send.assert_not_called()
     g._signal.send_read_receipt.assert_not_called()
 
 
-async def test_guest_group_heard_owner_in_untrusted_group_still_m5(tmp_path):
-    # the owner's own messages keep the M5 rule (trusted group); guests don't widen it
+async def test_guest_group_heard_owner_and_contact_where_owner_is_member(tmp_path):
+    # decision 7 (G6.5): the owner's membership opens the group for the owner
+    # and contacts too (before G6.5 both needed a trusted group)
     g, _ = build(tmp_path)
-    await g._handle(gmsg(OWNER, "hi", 1))
-    assert await g._buffer.get() == []
+    await g._handle(gmsg(OWNER, "o", 1))
+    await g._handle(gmsg(CONTACT, "c", 2))
+    assert [(m["text"], m["role"]) for m in await g._buffer.get()] == [("o", "owner"), ("c", "contact")]
 
 
 async def test_guest_group_heard_contact_role_in_trusted_group(tmp_path):

@@ -223,10 +223,11 @@ class GuestStore:
 
 
 class GuestAccess:
-    """Whether a guest is heard in a group right now: they are in guests.json,
-    the owner is set, and both are current members of the group (owner's
-    membership is the lock; docs/roadmap/decisions/guests.md). Any failure
-    means not heard."""
+    """Group access that depends on the owner's membership
+    (docs/roadmap/decisions/guests.md, decisions 3 and 7): a group the owner
+    is currently in is open to the owner and contacts, and to guests who are
+    members too. Membership comes from signal-cli (groups.GroupMembers). Any
+    failure means closed."""
 
     def __init__(self, guests: "GuestStore | None", members, owner: str | None):
         self._guests = guests
@@ -234,10 +235,27 @@ class GuestAccess:
         self._owner = owner.lower() if owner else None
 
     @property
+    def owner(self) -> str | None:
+        return self._owner
+
+    @property
     def enabled(self) -> bool:
+        """Guests can be heard (needs a guest store, members and an owner)."""
         return self._guests is not None and self._members is not None and self._owner is not None
 
+    async def owner_member(self, group_id: str) -> bool:
+        """The owner is a current member of this group."""
+        if self._members is None or self._owner is None or not group_id:
+            return False
+        try:
+            members = await self._members.members(group_id)
+        except Exception as e:
+            log.error("Member lookup failed, treating the group as closed: %s", e)
+            return False
+        return members is not None and self._owner in members
+
     async def check(self, group_id: str, aci: str) -> Guest | None:
+        """The guest, if this sender is heard here as a guest right now."""
         import asyncio
         if not self.enabled or not group_id or not aci or aci.lower() == self._owner:
             return None
@@ -253,26 +271,31 @@ class GuestAccess:
             return None
         return g
 
-    async def snapshot(self):
-        """For a batch: a function (group_id, aci) -> Guest | None, with one
-        guests.json read and one member lookup."""
+    async def snapshot(self) -> "AccessSnapshot":
+        """For a batch: one guests.json read and one member lookup."""
         import asyncio
-        if not self.enabled:
-            return lambda gid, aci: None
+        if self._members is None or self._owner is None:
+            return AccessSnapshot(self._owner, {}, None)
         try:
-            guests = {g.aci: g for g in await asyncio.to_thread(self._guests.list)}
-            snap = await self._members.snapshot() if guests else {}
+            guests = ({g.aci: g for g in await asyncio.to_thread(self._guests.list)}
+                      if self._guests is not None else {})
+            snap = await self._members.snapshot()
         except Exception as e:
-            log.error("Guest check failed, treating guests as not heard: %s", e)
-            return lambda gid, aci: None
-        if snap is None:
-            return lambda gid, aci: None
-        owner = self._owner
+            log.error("Member lookup failed, treating groups as closed: %s", e)
+            return AccessSnapshot(self._owner, {}, None)
+        return AccessSnapshot(self._owner, guests, snap)
 
-        def check(gid, aci):
-            if not gid or not aci or aci.lower() == owner:
-                return None
-            g = guests.get(aci.lower())
-            ms = snap.get(gid, frozenset())
-            return g if g is not None and owner in ms and g.aci in ms else None
-        return check
+
+class AccessSnapshot:
+    def __init__(self, owner, guests, members):
+        self._owner, self._guests, self._members = owner, guests, members
+
+    def owner_in(self, gid) -> bool:
+        return bool(self._members is not None and self._owner and gid
+                    and self._owner in self._members.get(gid, frozenset()))
+
+    def guest(self, gid, aci) -> Guest | None:
+        if not self.owner_in(gid) or not aci or aci.lower() == self._owner:
+            return None
+        g = self._guests.get(aci.lower())
+        return g if g is not None and g.aci in self._members.get(gid, frozenset()) else None

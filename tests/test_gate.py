@@ -406,3 +406,24 @@ class PrivacyAndAttributionTests(GateTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── G4.4: code point ranges are not phone numbers ─────────────────────────────
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("text", [
+    "U+2066-2069", "U+202A-202E and U+2066-2069", "u+2066-2069", "isolates (U+2066–U+2069)",
+    "the range U+FFF0-FFFF", "U+1F600-1F64F emoji",
+])
+def test_pii_codepoint_range_not_flagged(text):
+    assert gate.find_pii(text) == []
+
+
+@_pytest.mark.parametrize("text", [
+    "+15551234567", "call +1 (555) 123-4567", "tel:+15551234567", "number: +44 20 7946 0958",
+    "(555) 123-4567", "5551234567", "aaaaaaaa-0000-4000-8000-000000000001", "3df0db8c...",
+])
+def test_pii_codepoint_range_real_numbers_still_caught(text):
+    assert gate.find_pii(text) != []

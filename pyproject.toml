@@ -1,6 +1,6 @@
 [project]
 name = "hollerback"
-version = "0.3.0"
+version = "0.4.0"
 description = "A Signal Messenger gateway for the AI agents you already run, over MCP"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -21,6 +21,7 @@ classifiers = [
     "Topic :: Internet",
 ]
 dependencies = [
+    "agent-client-protocol[http]~=1.1",
     "click>=8.3.2",
     "httpx>=0.28.1",
     "mcp>=1.27.0",

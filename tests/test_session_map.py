@@ -1,105 +1,44 @@
-import asyncio
+"""SessionStore: per-agent conversation -> ACP session id, persisted (G3.5)."""
 import json
-import pytest
-from pathlib import Path
-from hollerback.session_map import ConversationKey, SessionMap
+import os
+
+from hollerback.session_map import MAX_CONVERSATIONS, ConversationKey, SessionStore
 
 
-@pytest.fixture
-def tmp_path_map(tmp_path):
-    return tmp_path / "sessions.json"
+def test_session_store_roundtrip(tmp_path):
+    path = tmp_path / "s" / "agent-sessions.json"
+    SessionStore(path).set("agent-a", "aci-1", "sess-1")
+    assert SessionStore(path).get("agent-a", "aci-1") == "sess-1"   # a new instance reads the file
+    assert SessionStore(path).get("agent-b", "aci-1") is None       # per agent
+    assert oct(os.stat(path).st_mode & 0o777) == "0o600"
 
 
-async def test_round_trip(tmp_path_map):
-    sm = await SessionMap.load(tmp_path_map)
-    key = ConversationKey(kind="dm", identifier="+16125551234")
-    await sm.set(key, "session_abc")
-
-    sm2 = await SessionMap.load(tmp_path_map)
-    assert await sm2.get(key) == "session_abc"
-
-
-async def test_get_missing_returns_none(tmp_path_map):
-    sm = await SessionMap.load(tmp_path_map)
-    key = ConversationKey(kind="dm", identifier="+10000000000")
-    assert await sm.get(key) is None
+def test_session_store_delete_only_if_unchanged(tmp_path):
+    store = SessionStore(tmp_path / "s.json")
+    store.set("a", "c", "old")
+    store.set("a", "c", "new")
+    store.delete("a", "c", "old")  # stale: someone already replaced it
+    assert store.get("a", "c") == "new"
+    store.delete("a", "c", "new")
+    assert store.get("a", "c") is None
 
 
-async def test_delete(tmp_path_map):
-    sm = await SessionMap.load(tmp_path_map)
-    key = ConversationKey(kind="dm", identifier="+16125551234")
-    await sm.set(key, "session_abc")
-    await sm.delete(key)
-
-    sm2 = await SessionMap.load(tmp_path_map)
-    assert await sm2.get(key) is None
-
-
-async def test_group_and_dm_keys_do_not_collide(tmp_path_map):
-    sm = await SessionMap.load(tmp_path_map)
-    dm = ConversationKey(kind="dm", identifier="same_id")
-    grp = ConversationKey(kind="group", identifier="same_id")
-    await sm.set(dm, "dm_session")
-    await sm.set(grp, "grp_session")
-    assert await sm.get(dm) == "dm_session"
-    assert await sm.get(grp) == "grp_session"
+def test_session_store_unreadable_file_starts_empty(tmp_path):
+    path = tmp_path / "s.json"
+    path.write_text("{not json")
+    store = SessionStore(path)
+    assert store.get("a", "c") is None
+    store.set("a", "c", "s")
+    assert json.loads(path.read_text())["agents"] == {"a": {"c": "s"}}
 
 
-async def test_atomic_write_leaves_valid_json(tmp_path_map):
-    """File is always valid JSON even if we read it mid-write (rename is atomic)."""
-    sm = await SessionMap.load(tmp_path_map)
-    key = ConversationKey(kind="dm", identifier="+16125551234")
-    await sm.set(key, "session_abc")
-
-    # Verify the file is valid JSON after write
-    content = tmp_path_map.read_text()
-    data = json.loads(content)
-    assert data["dm:+16125551234"] == "session_abc"
+def test_session_store_bounded(tmp_path):
+    store = SessionStore(tmp_path / "s.json")
+    for i in range(MAX_CONVERSATIONS + 3):
+        store.set("a", f"c{i}", f"s{i}")
+    assert store.get("a", "c0") is None and store.get("a", f"c{MAX_CONVERSATIONS + 2}") is not None
 
 
-async def test_file_permissions(tmp_path_map):
-    sm = await SessionMap.load(tmp_path_map)
-    await sm.set(ConversationKey(kind="dm", identifier="+1"), "s1")
-    mode = tmp_path_map.stat().st_mode & 0o777
-    assert mode == 0o600
-
-
-async def test_same_dm_serializes(tmp_path_map):
-    """Two tasks for the same DM must not interleave (lock enforced)."""
-    sm = await SessionMap.load(tmp_path_map)
-    key = ConversationKey(kind="dm", identifier="+1")
-    order = []
-
-    async def task(label, session_id):
-        async with asyncio.Lock():  # placeholder — real serialization is in Gateway
-            order.append(f"{label}_start")
-            await sm.set(key, session_id)
-            await asyncio.sleep(0)
-            order.append(f"{label}_end")
-
-    await asyncio.gather(task("a", "s_a"), task("b", "s_b"))
-    # Each task's start/end are adjacent (not interleaved within the lock)
-    assert order.index("a_start") < order.index("a_end")
-    assert order.index("b_start") < order.index("b_end")
-
-
-async def test_different_dms_run_concurrently(tmp_path_map):
-    """Messages to different DMs can proceed independently."""
-    sm = await SessionMap.load(tmp_path_map)
-    key_a = ConversationKey(kind="dm", identifier="+1")
-    key_b = ConversationKey(kind="dm", identifier="+2")
-    results = []
-
-    async def task_a():
-        await sm.set(key_a, "s_a")
-        await asyncio.sleep(0.01)
-        results.append("a")
-
-    async def task_b():
-        await sm.set(key_b, "s_b")
-        results.append("b")
-
-    await asyncio.gather(task_a(), task_b())
-    # b finishes before a's sleep is done — they ran concurrently
-    assert results[0] == "b"
-    assert results[1] == "a"
+def test_conversation_key_roundtrip():
+    key = ConversationKey(kind="dm", identifier="aci-1")
+    assert ConversationKey.from_str(key.as_str()) == key

@@ -8,9 +8,9 @@ We're Goose users. We're Signal users. We wanted the two to talk to each other. 
 
 ## What it is
 
-A small daemon on your Linux box that gives your agents a dedicated Signal number. Trusted people message the number; hollerback holds their messages until an agent reads them. Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - reads those messages and sends replies through the same gateway as tools.
+A small daemon on your Linux box that gives your agents a dedicated Signal number. Trusted people message the number; hollerback holds their messages until an agent reads them. Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - reads those messages and sends replies through the same gateway as tools. Optionally, an [agent backend](#agent-backends) - claude-agent-acp or Goose - answers them itself.
 
-Built on [signal-cli](https://github.com/AsamK/signal-cli). Agents connect over MCP (streamable HTTP, per-agent Bearer keys). hollerback never replies on an agent's behalf.
+Built on [signal-cli](https://github.com/AsamK/signal-cli). MCP clients connect over streamable HTTP with per-agent Bearer keys; agent backends over ACP. Without an agent backend, hollerback never replies on an agent's behalf.
 
 > **Status:** Prototype. Core loop implemented, smoke-tested in production on Fedora. See [What doesn't work yet](#what-doesnt-work-yet).
 
@@ -20,7 +20,7 @@ Built on [signal-cli](https://github.com/AsamK/signal-cli). Agents connect over 
 
 Goose v1.26.0 shipped an experimental first-party `goose gateway telegram` for reaching goose from Telegram.
 
-hollerback is separate from Goose and speaks Signal. It doesn't drive any one agent: it is an MCP server, so Goose Desktop is one client among several.
+hollerback is separate from Goose and speaks Signal. As an MCP server it doesn't drive any one agent, so Goose Desktop is one client among several. With the `acp-goose` [agent backend](#agent-backends) it drives `goose serve` over ACP instead, including Goose Desktop's own server.
 
 We built this because we want to use it today.
 
@@ -40,7 +40,7 @@ If you already have an MCP client you like and want it on Signal, hollerback is 
 
 hollerback is one phone - a dedicated Signal number - with two use cases sharing one process and one contact list.
 
-**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`, or a running Claude Code session receives it as it arrives through the [channel](#claude-code-channel) and answers with `reply`. hollerback never answers a message by itself.
+**Use case 1: People message your Signal number, an agent answers.** A trusted person messages the number; hollerback buffers the message and sends a read receipt. An agent connected over MCP reads it with `get_messages` and replies with `send_signal_message`, or a running Claude Code session receives it as it arrives through the [channel](#claude-code-channel) and answers with `reply`. Or hollerback hands it to an [agent backend](#agent-backends) - claude-agent-acp or Goose - which answers on its own, asking the owner before it uses tools.
 
 **Use case 2: You (or an agent you're talking to) use the number to message people.** Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - connects via standard HTTP+Bearer auth and gets tools to send Signal messages, list trusted contacts, and read inbound traffic. Fully model-agnostic. Works today. Have an agent doing long-running work? It can message you direct when the work is complete.
 
@@ -55,14 +55,14 @@ One phone, two use cases. They share the trust policy, the contact pool, and the
 | **Use case 1 - people message the phone** | |
 | &nbsp;&nbsp;Read buffered inbound messages | ✅ |
 | &nbsp;&nbsp;Reply to the sender | ✅ |
-| &nbsp;&nbsp;Unattended auto-reply | ❌ |
+| &nbsp;&nbsp;Unattended auto-reply | via an [agent backend](#agent-backends) |
 | **Use case 2 - you use the phone** | |
 | &nbsp;&nbsp;Agent sends Signal messages | ✅ |
 | &nbsp;&nbsp;List trusted contacts | ✅ |
 | &nbsp;&nbsp;Identify the gateway and check the Signal connection | ✅ |
 
 - ✅ works today
-- ❌ not done: hollerback never answers a message by itself; an agent reads and replies through the MCP tools
+- MCP clients read and reply through the tools; unattended replies come from an [agent backend](#agent-backends) (claude-agent-acp or Goose), not from an MCP client
 
 Claude Code can also receive messages as they arrive, through the [channel](#claude-code-channel).
 
@@ -82,6 +82,7 @@ signal-cli daemon (HTTP, default 127.0.0.1:8080)
 hollerback                          ← this repo
       │  ├─ trust check (access.dm_policy)    untrusted senders never reach an agent
       │  ├─ inbound buffer (in memory)        use case 1: read with get_messages
+      │  ├─ agent backend (optional, ACP)     claude-agent-acp or goose serve answers; tool use asks the owner
       │  └─ MCP server (port 7322)            use cases 1 and 2: send_signal_message
       │            │
       │            ├──► Goose Desktop  ─┐
@@ -89,10 +90,10 @@ hollerback                          ← this repo
       │            ├──► Claude Desktop  │
       │            └──► Cursor etc.    ─┘
       ▼
-Signal (phone)   ◄── replies sent by agents
+Signal (phone)   ◄── replies sent by agents (or by hollerback, for an agent backend)
 ```
 
-One process, two surfaces (Signal and MCP), one state.
+One process, two surfaces (Signal and MCP), one state; with an agent backend, a third (ACP).
 
 ---
 
@@ -208,6 +209,18 @@ hollerback logs -f            # tail journald
 hollerback stop
 hollerback start              # foreground, for debugging
 ```
+
+---
+
+## Upgrading from 0.3.0 to 0.4.0
+
+0.4.0 adds [agent backends](#agent-backends): hollerback can hand trusted senders' messages to claude-agent-acp or Goose and send the replies itself. Nothing changes unless you turn one on.
+
+| What changed | What to do |
+|--------------|------------|
+| New config section `agent`. Its default, `backend: none`, keeps 0.3.0 behaviour. | Nothing, or see [Agent backends](#agent-backends) to turn one on. |
+| New dependency: the ACP Python SDK (`agent-client-protocol`). | Run `uv sync`. |
+| With an agent backend, the agent's tool use is asked of `access.owner` on Signal. | Set `access.owner` before turning a backend on; without it every tool request is refused. |
 
 ---
 
@@ -403,12 +416,66 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 
 ---
 
+## Agent backends
+
+By default hollerback never answers a message itself (`agent.backend: none`): messages wait in the buffer for an MCP client or the Claude Code channel. With an agent backend, hollerback hands each trusted sender's messages to an [ACP](https://agentclientprotocol.com) agent and sends the agent's reply back on Signal. Messages are still buffered, so MCP clients and the channel keep working alongside it.
+
+| `agent.backend` | Agent | Connection |
+|-----------------|-------|------------|
+| `none` (default) | - | hollerback doesn't answer |
+| `acp-stdio` | [claude-agent-acp](https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp), or another ACP agent command | hollerback starts the agent and talks to it over stdio |
+| `acp-goose` | Goose's `goose serve` | WebSocket to its `/acp` endpoint |
+
+**claude-agent-acp:**
+
+```yaml
+agent:
+  backend: acp-stdio
+  command: claude-agent-acp
+  cwd: ~/agent-work           # the agent's working directory (default: your home)
+  inherit_env: []             # extra environment variables to pass, e.g. [ANTHROPIC_API_KEY]
+```
+
+claude-agent-acp uses your Claude Code login. The agent process gets a trimmed environment (`HOME`, `PATH`, `USER`, `SHELL`, `TERM`, `LOGNAME`); name anything else it needs in `inherit_env`.
+
+**goose serve:**
+
+```yaml
+agent:
+  backend: acp-goose
+  url: ws://127.0.0.1:3284/acp
+  secret: "<GOOSE_SERVER__SECRET_KEY of that goose serve>"
+```
+
+Or `discover: true` instead of `url` and `secret`: hollerback finds a `goose serve` run by your user and reads its port and secret from that process. With Goose Desktop open, that is Desktop's own server (preferred over others); it uses TLS with Goose's self-signed certificate, `~/.config/goose/tls/server.pem`, which hollerback trusts (`agent.tls_cert` names a different file). hollerback only uses a process that itself holds the listening socket, so the secret is never sent to anything else on that port. A wrong secret or an untrusted certificate is reported as an error that names the setting.
+
+**Conversations.** Each sender gets their own agent session. One turn runs at a time per sender: with `agent.busy: queue` (default) later messages wait their turn; with `cancel` a new message cancels the running turn. The agent's reply is sent as one Signal message, with Markdown headings, lists, code fences and links rewritten as plain text.
+
+**Tool use asks the owner.** Each session is put in a permission mode that asks before using tools (`default` for claude-agent-acp, `approve` for goose serve; override with `agent.permission_mode`). Every request goes to `access.owner` on Signal with a 5-letter code, whichever trusted sender started the conversation:
+
+```
+Agent request (conversation with +15551234567): use Write /tmp/notes.txt.
+Input: {"file_path": "/tmp/notes.txt", "content": "hello"}
+Reply "yes abcde" to allow or "no abcde" to deny.
+```
+
+Reply `yes <code>` or `no <code>`. Only the owner's replies count, and they aren't passed to the agent as a message. An answer allows that one use, never "always". No answer within `agent.permission_timeout` (default 300 seconds), or no `access.owner` set, means no. Long input is cut at 1,200 characters and the prompt says so. If the agent repeats an identical request for the same tool call in the same turn (goose serve does), your answer is reused instead of asking again. If a session can't be put in the asking mode, hollerback doesn't use it and the sender gets an error reply; `permission_mode: agent` accepts the agent's own mode instead.
+
+**Sessions survive restarts.** hollerback records each sender's session in `agent.sessions_file` (default `~/.local/state/hollerback/agent-sessions.json`, mode 0600). After a gateway or agent restart, the next message resumes that session; if the agent no longer has it, a new one starts.
+
+### Signal conversations in Goose Desktop
+
+With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goose serve`, so the conversations it starts for Signal senders are Goose sessions like any other. Desktop lists them once **Include ACP sessions** is ticked in its session history; they carry an **ACP** badge. The agent has to be reachable when the gateway starts: if it isn't (Desktop not open, a wrong secret, an untrusted certificate, a bad `agent.command`), the whole gateway exits with that error. Under `hollerback start --detach`, systemd starts it again every 5 seconds, so it comes up once Desktop is open. After startup, a failed connection gets the sender an error reply and is tried again on the next message; if Desktop restarts, the next message finds its new server and reconnects.
+
+---
+
 ## Security posture
 
 - **Pairing is the default for a reason.** An `open` DM policy puts messages from anyone with your bot number in front of your agents, along with whatever tools those agents have.
 - **Trust follows the Signal account.** Pairing approvals are keyed on the sender's ACI, so a reassigned phone number doesn't inherit them. `access.allowed_users` can only match by number; keep it current.
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
 - **The MCP server always needs a key.** The gateway refuses to start with MCP enabled and `mcp.agents` empty. `hollerback setup` always creates a `default` key.
+- **An agent backend acts on what trusted senders write.** Anyone you trust can ask the agent to do things in `agent.cwd` with your user's permissions. Its tool use still needs the owner's yes on Signal, unless `agent.permission_mode: agent` hands that decision back to the agent.
 - **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and only the owner's `yes`/`no` replies count as answers; from anyone else they arrive as ordinary messages.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
@@ -419,7 +486,8 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 ## What doesn't work yet
 
 - **Linux only** - the service commands use systemd user units.
-- **Push to Claude Code only** - the channel pushes messages into a running Claude Code session. Other clients see a message only when they call `get_messages`, and nothing answers until an agent checks.
+- **Push to Claude Code or an agent backend only** - the channel pushes messages into a running Claude Code session, and an agent backend answers them itself. Other MCP clients see a message only when they call `get_messages`.
+- **One agent backend at a time** - every trusted sender talks to the same agent, each in their own session.
 - **Buffer is not persisted** - a gateway restart empties it.
 - **No group handling** - a group message is treated as a direct message from its sender. Replies go to the sender, not the group, and under `pairing` an untrusted group member gets a pairing code by direct message.
 - **Text only** - no voice, video, reactions, attachments.
@@ -437,7 +505,10 @@ Planned work, and the reasoning behind it, lives in [`docs/roadmap/`](docs/roadm
 
 ```
 src/hollerback/
+├── agent_permissions.py # agent tool-use requests to the owner on Signal, yes/no codes
+├── agent_router.py    # one agent turn at a time per sender; replies after a trust re-check
 ├── approvals.py       # Signal-side yes/no approval prompt (not used by the gateway at the moment)
+├── backends/          # agent backends: acp_stdio.py (claude-agent-acp), acp_goose.py (goose serve)
 ├── channel.py         # Claude Code channel: stdio MCP, pushes messages, reply tool, permission relay
 ├── cli.py             # hollerback CLI entry point
 ├── config.py          # config model + YAML load/save
@@ -446,7 +517,7 @@ src/hollerback/
 ├── message_buffer.py  # in-memory per-sender message buffer
 ├── mcp_server.py      # MCP HTTP server + per-agent Bearer auth, /events and /send for the channel
 ├── pairing.py         # sender pairing handshake, approvals keyed on ACI
-├── session_map.py     # Signal conversation → session_id map (not used by the gateway at the moment)
+├── session_map.py     # SessionStore: each sender's agent session, kept across restarts
 ├── signal_client.py   # signal-cli HTTP client (send, typing, receipts, SSE)
 ├── signal_lint.py     # rejects structural Markdown in outgoing messages
 └── trust.py           # TrustPolicy: one trust check for every dm_policy

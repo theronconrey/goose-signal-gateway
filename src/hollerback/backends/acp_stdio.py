@@ -1,0 +1,540 @@
+"""acp-stdio backend: spawn an ACP agent (e.g. claude-agent-acp) over stdio.
+
+One agent process serves every conversation; each conversation (the sender's
+ACI) gets its own ACP session, opened with session/new on its first message.
+A turn is one session/prompt; the agent_message_chunk text streamed during it
+is joined into one Signal reply. If the agent process exits, the running turns
+fail and the next message starts a fresh process (sessions are not resumed
+until G3.5).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+from types import SimpleNamespace
+from importlib.metadata import version as _pkg_version
+from pathlib import Path
+
+from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process
+from acp.schema import (
+    AllowedOutcome,
+    ClientCapabilities,
+    DeniedOutcome,
+    Implementation,
+    RequestPermissionResponse,
+    TextContentBlock,
+)
+
+from ..session_map import SessionStore
+from ..signal_lint import flatten_markdown
+from . import PermissionCallback, PermissionRequest
+
+log = logging.getLogger(__name__)
+
+# the ACP session mode that asks before tool use; claude-agent-acp can start
+# in "auto", which never asks, so nothing would reach the owner's phone.
+# "agent" keeps whatever mode the agent chose, unchecked.
+DEFAULT_PERMISSION_MODE = "default"
+KEEP_AGENT_MODE = "agent"
+REOPEN_TIMEOUT = 60.0  # seconds for session/list pages and session/resume or load
+REOPEN_ATTEMPTS = 3  # transient reopen failures in a row before a new session is used
+MAX_LIST_PAGES = 50
+_NOT_FOUND = -32002  # ACP resource_not_found
+EXIT_POLL = 0.25  # seconds between checks that the agent process is alive
+STDERR_CHUNK = 65536
+
+
+class AgentExited(RuntimeError):
+    pass
+
+
+def _connection_errors() -> tuple[type[BaseException], ...]:
+    errors: list[type[BaseException]] = [ConnectionError]
+    try:  # the WebSocket transport (acp-goose) raises its own close error
+        from websockets.exceptions import ConnectionClosed
+        errors.append(ConnectionClosed)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+CONNECTION_ERRORS = _connection_errors()
+
+
+class PermissionModeError(RuntimeError):
+    """The session can't be put in a mode that asks before using tools."""
+
+
+class _Client:
+    """The ACP client side: collects reply text per session, answers permission requests."""
+
+    def __init__(self, backend: "AcpStdioBackend"):
+        self._backend = backend
+
+    async def session_update(self, session_id, update, **kwargs):
+        kind = getattr(update, "session_update", None)
+        if kind == "current_mode_update":
+            self._backend._mode_changed(session_id, getattr(update, "current_mode_id", None))
+            return
+        chunks = self._backend._collecting.get(session_id)
+        if chunks is None:
+            return
+        if kind == "agent_message_chunk":
+            text = getattr(getattr(update, "content", None), "text", None)
+            if text:
+                chunks.append(text)
+
+    async def request_permission(self, session_id, tool_call, options, **kwargs):
+        return await self._backend._answer_permission(session_id, tool_call, options)
+
+
+class AcpStdioBackend:
+    def __init__(self, command: list[str], cwd: str | Path | None = None,
+                 inherit_env: list[str] | None = None,
+                 ask_permission: PermissionCallback | None = None,
+                 permission_mode: str | None = None,
+                 session_store: SessionStore | None = None,
+                 namespace: str = ""):
+        if not command:
+            raise ValueError("agent.command is required for agent.backend acp-stdio")
+        self._command = [str(Path(command[0]).expanduser()), *command[1:]]
+        self._cwd = str(Path(cwd).expanduser()) if cwd else str(Path.home())
+        self._env = {k: os.environ[k] for k in (inherit_env or []) if k in os.environ}
+        self._ask_permission = ask_permission
+        # None: this backend's default; "agent" opts out of the check
+        self._permission_mode = permission_mode or DEFAULT_PERMISSION_MODE
+        # sessions outlive this process: keyed by agent command and directory
+        self._store = session_store
+        # the namespace (the gateway's Signal account) keeps two gateways on one
+        # host from sharing a sender's session
+        self._agent_key = json.dumps([namespace, self._command, self._cwd])
+        self._can_load = self._can_resume = self._can_list = False
+        self._listed_cache: set[str] | None = None
+        self._reopen_failures: dict[str, int] = {}
+        self._cancel_before_start: set[str] = set()  # cancelled while its session was opening
+        self._asking: dict[str, set[asyncio.Task]] = {}  # session id -> open permission asks
+        self._cancel_requested: set[str] = set()  # sessions whose running turn was cancelled
+        # the owner's answers in the running turn, by tool call id, with what the
+        # owner was shown: an agent that asks again about the same call (goose
+        # serve with claude-acp does) gets the same answer without asking again,
+        # but an allow is reused only for an identical request
+        self._decided: dict[str, dict[str, tuple[str, str, bool]]] = {}
+        self._mode_fixes: set[asyncio.Task] = set()
+        self._stack: contextlib.AsyncExitStack | None = None
+        self._conn = None
+        self._proc = None
+        self._exited: asyncio.Event | None = None
+        self._watch: list[asyncio.Task] = []
+        self._sessions: dict[str, str] = {}       # conversation -> session id
+        self._conversation_of: dict[str, str] = {}  # session id -> conversation
+        self._collecting: dict[str, list[str]] = {}  # session id -> chunks of the running turn
+        self._lock = asyncio.Lock()  # (re)starting the process
+
+    # ── lifecycle ────────────────────────────────────────────────────────────
+
+    async def start(self) -> None:
+        async with self._lock:
+            await self._spawn()
+
+    async def _open(self, stack: contextlib.AsyncExitStack):
+        """Connect to the agent: (connection, process or None, exited event).
+        The stdio backend spawns agent.command; subclasses connect elsewhere."""
+        conn, proc = await stack.enter_async_context(spawn_agent_process(
+            _Client(self), self._command[0], *self._command[1:],
+            env=self._env, cwd=self._cwd))
+        exited = asyncio.Event()
+        self._watch = [asyncio.create_task(self._wait_exit(proc, exited)),
+                       asyncio.create_task(self._drain_stderr(proc))]
+        return conn, proc, exited
+
+    def _label(self) -> str:
+        return self._command[0]
+
+    async def _spawn(self) -> None:
+        await self._teardown()
+        stack = contextlib.AsyncExitStack()
+        try:
+            conn, proc, exited = await self._open(stack)
+            init = await asyncio.wait_for(conn.initialize(
+                protocol_version=PROTOCOL_VERSION,
+                # no fs or terminal: the agent uses its own tools on its own machine
+                client_capabilities=ClientCapabilities(),
+                client_info=Implementation(name="hollerback", version=_version())), 60)
+        except BaseException:
+            await stack.aclose()
+            raise
+        self._stack, self._conn, self._proc, self._exited = stack, conn, proc, exited
+        self._sessions.clear()
+        self._conversation_of.clear()
+        caps = init.agent_capabilities
+        sc = getattr(caps, "session_capabilities", None)
+        self._can_load = bool(getattr(caps, "load_session", False))
+        self._can_resume = getattr(sc, "resume", None) is not None
+        self._can_list = getattr(sc, "list", None) is not None
+        self._listed_cache = None
+        log.info("ACP agent started: %s (protocol %s)", self._label(), init.protocol_version)
+
+    async def _wait_exit(self, proc, exited: asyncio.Event) -> None:
+        # returncode, not proc.wait(): wait() also waits for every pipe to
+        # close, which a child process of the agent can hold open
+        while proc.returncode is None:
+            await asyncio.sleep(EXIT_POLL)
+        exited.set()
+        log.warning("ACP agent exited with code %s", proc.returncode)
+
+    async def _drain_stderr(self, proc) -> None:
+        # the pipe must be read or the agent blocks once it fills; read in
+        # chunks, since readline() fails on a line over the stream limit
+        if proc.stderr is None:
+            return
+        pending = b""
+        while chunk := await proc.stderr.read(STDERR_CHUNK):
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                log.debug("agent stderr: %s", line.decode(errors="replace").rstrip()[:500])
+            pending = pending[-STDERR_CHUNK:]  # an endless line is truncated, not buffered
+        if pending:
+            log.debug("agent stderr: %s", pending.decode(errors="replace").rstrip()[:500])
+
+    async def _teardown(self) -> None:
+        for t in self._watch:
+            t.cancel()
+        self._watch = []
+        stack, proc = self._stack, self._proc
+        self._stack, self._conn, self._proc = None, None, None
+        if proc is not None and proc.returncode is not None:
+            # already dead: close our pipe ends now, or the SDK's shutdown waits
+            # for any child process that inherited them
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+        if stack is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(stack.aclose(), 15)
+
+    async def close(self) -> None:
+        async with self._lock:
+            await self._teardown()
+
+    # ── turns ────────────────────────────────────────────────────────────────
+
+    async def _ensure_running(self):
+        async with self._lock:
+            if self._conn is None or self._exited is None or self._exited.is_set():
+                await self._spawn()
+            return self._conn, self._exited
+
+    async def _session(self, conn, exited: asyncio.Event, conversation: str) -> str:
+        sid = self._sessions.get(conversation)
+        if sid is None:
+            try:
+                sid = await self._reopen(conn, conversation)
+                if sid is None:
+                    resp = await conn.new_session(cwd=self._cwd)
+                    await self._set_mode(conn, resp)
+                    sid = resp.session_id
+                    await self._remember(conversation, sid)
+            except CONNECTION_ERRORS as e:
+                exited.set()  # this connection's agent; the next turn starts a new one
+                raise AgentExited("the connection to the agent closed") from e
+            self._sessions[conversation] = sid
+            self._conversation_of[sid] = conversation
+        return sid
+
+    async def prompt(self, conversation: str, text: str) -> str | None:
+        # cleared before anything awaits: a cancel from here on (while the agent
+        # starts or the session opens) belongs to this turn
+        self._cancel_before_start.discard(conversation)
+        conn, exited = await self._ensure_running()
+        sid = await self._session(conn, exited, conversation)
+        if conversation in self._cancel_before_start:
+            # cancelled while the session was being opened: don't start the turn
+            self._cancel_before_start.discard(conversation)
+            return None
+        chunks: list[str] = []
+        self._collecting[sid] = chunks
+        self._decided[sid] = {}
+        self._cancel_requested.discard(sid)  # a new turn
+        turn = asyncio.ensure_future(conn.prompt(
+            session_id=sid, prompt=[TextContentBlock(type="text", text=text)]))
+        died = asyncio.ensure_future(exited.wait())
+        try:
+            await asyncio.wait({turn, died}, return_when=asyncio.FIRST_COMPLETED)
+            if not turn.done():
+                raise AgentExited("the agent process exited during the turn")
+            try:
+                resp = turn.result()
+            except CONNECTION_ERRORS as e:
+                exited.set()  # the stream is gone; the next turn starts a new process
+                raise AgentExited("the connection to the agent closed during the turn") from e
+        finally:
+            died.cancel()
+            if not turn.done():
+                turn.cancel()
+            self._collecting.pop(sid, None)
+            self._decided.pop(sid, None)
+        if resp.stop_reason == "cancelled":
+            return None
+        reply = flatten_markdown("".join(chunks))
+        if resp.stop_reason not in ("end_turn", None):
+            log.info("Turn for %s ended with %s", conversation, resp.stop_reason)
+        return reply or None
+
+    # ── persistence (G3.5) ───────────────────────────────────────────────────
+
+    async def _remember(self, conversation: str, sid: str) -> None:
+        if self._store is not None:
+            try:
+                await asyncio.to_thread(self._store.set, self._agent_key, conversation, sid)
+            except OSError as e:
+                log.warning("Could not save the agent session for %s: %s", conversation, e)
+
+    async def _forget(self, conversation: str, sid: str) -> None:
+        if self._store is not None:
+            try:
+                await asyncio.to_thread(self._store.delete, self._agent_key, conversation, sid)
+            except OSError as e:
+                log.warning("Could not drop the agent session for %s: %s", conversation, e)
+
+    async def _listed(self, conn) -> set[str]:
+        """The agent's session ids, fetched once per agent process."""
+        if self._listed_cache is None:
+            ids: set[str] = set()
+            cursor = None
+            for _ in range(MAX_LIST_PAGES):  # a runaway cursor stops here
+                page = await asyncio.wait_for(conn.list_sessions(cwd=self._cwd, cursor=cursor), REOPEN_TIMEOUT)
+                ids.update(s.session_id for s in page.sessions)
+                cursor = page.next_cursor
+                if not cursor:
+                    break
+            self._listed_cache = ids
+        return self._listed_cache
+
+    async def _reopen(self, conn, conversation: str) -> str | None:
+        """The conversation's stored session, resumed (or loaded) and put in
+        the prompting mode; None when there is none, or the agent no longer
+        has it, or it can't be put in the prompting mode (a new one is used).
+        A transient failure fails the turn and keeps the entry, until it has
+        failed REOPEN_ATTEMPTS times in a row."""
+        if self._store is None:
+            return None
+        try:
+            stored = await asyncio.to_thread(self._store.get, self._agent_key, conversation)
+        except OSError as e:
+            log.warning("Could not read agent sessions: %s", e)
+            return None
+        if stored is None:
+            return None
+        if not (self._can_resume or self._can_load):
+            log.info("Agent can't resume sessions; starting a new one for %s", conversation)
+            await self._forget(conversation, stored)
+            return None
+        try:
+            if self._can_list and stored not in await self._listed(conn):
+                log.info("Agent no longer has session %s; starting a new one for %s", stored, conversation)
+                await self._forget(conversation, stored)
+                return None
+            if self._can_resume:
+                call = conn.resume_session(session_id=stored, cwd=self._cwd)
+            else:
+                call = conn.load_session(cwd=self._cwd, session_id=stored)
+            resp = await asyncio.wait_for(call, REOPEN_TIMEOUT)
+        except CONNECTION_ERRORS:
+            raise
+        except RequestError as e:
+            if e.code == _NOT_FOUND:
+                log.info("Agent no longer has session %s; starting a new one for %s", stored, conversation)
+                await self._forget(conversation, stored)
+                return None
+            return await self._reopen_failed(conversation, stored, e)
+        except Exception as e:  # incl. timeouts
+            return await self._reopen_failed(conversation, stored, e)
+        try:
+            await self._set_mode(conn, SimpleNamespace(session_id=stored, modes=getattr(resp, "modes", None)))
+        except CONNECTION_ERRORS:
+            raise
+        except Exception as e:
+            # fail closed for this session, but don't block the conversation:
+            # a new session gets its own chance at the prompting mode
+            log.warning("Resumed session %s can't be put in the prompting mode (%s); "
+                        "starting a new one for %s", stored, e, conversation)
+            await self._forget(conversation, stored)
+            return None
+        self._reopen_failures.pop(conversation, None)
+        await self._remember(conversation, stored)  # refresh: recently used stays longest
+        log.info("Resumed agent session %s for %s", stored, conversation)
+        return stored
+
+    async def _reopen_failed(self, conversation: str, stored: str, error: Exception) -> str | None:
+        n = self._reopen_failures.get(conversation, 0) + 1
+        if n >= REOPEN_ATTEMPTS:
+            log.warning("Could not reopen session %s for %s after %d tries (%s); starting a new one",
+                        stored, conversation, n, error)
+            self._reopen_failures.pop(conversation, None)
+            await self._forget(conversation, stored)
+            return None
+        self._reopen_failures[conversation] = n
+        raise RuntimeError(f"could not reopen the agent session ({error}); try again") from error
+
+    async def _set_mode(self, conn, resp) -> None:
+        """Put a new session in the prompting mode before its first prompt.
+        Fails closed: a session that can't be put in that mode is not used."""
+        wanted, modes = self._permission_mode, resp.modes
+        if not wanted or wanted == KEEP_AGENT_MODE:
+            return
+        if modes is None:
+            raise PermissionModeError(
+                f"the agent reports no session modes, so hollerback can't make it ask before "
+                f"using tools; set agent.permission_mode: {KEEP_AGENT_MODE} to accept its own behaviour")
+        if modes.current_mode_id == wanted:
+            return
+        available = [m.id for m in modes.available_modes]
+        if wanted not in available:
+            raise PermissionModeError(
+                f"agent.permission_mode {wanted!r} is not one of the agent's modes "
+                f"({', '.join(available)})")
+        await conn.set_session_mode(session_id=resp.session_id, mode_id=wanted)
+
+    def _mode_changed(self, session_id: str, mode: str | None) -> None:
+        """The agent switched a session's mode on its own: switch it back."""
+        wanted = self._permission_mode
+        if not wanted or wanted == KEEP_AGENT_MODE or mode == wanted or self._conn is None:
+            return
+        log.warning("Agent switched session %s to mode %r; setting it back to %r", session_id, mode, wanted)
+        fix = asyncio.ensure_future(self._restore_mode(self._conn, session_id, wanted))
+        self._mode_fixes.add(fix)
+        fix.add_done_callback(self._mode_fixes.discard)
+
+    async def _restore_mode(self, conn, session_id: str, wanted: str) -> None:
+        try:
+            await conn.set_session_mode(session_id=session_id, mode_id=wanted)
+            return
+        except Exception as e:
+            log.error("Could not set session %s back to %r (%s): dropping the session", session_id, wanted, e)
+        # fail closed: stop the turn and forget the session, so the next
+        # message starts a new one in the prompting mode
+        conversation = self._conversation_of.pop(session_id, None)
+        if conversation is not None and self._sessions.get(conversation) == session_id:
+            del self._sessions[conversation]
+        if conversation is not None:
+            await self._forget(conversation, session_id)
+        self._cancel_requested.add(session_id)
+        for task in list(self._asking.get(session_id, ())):
+            task.cancel()
+        try:
+            await conn.cancel(session_id=session_id)
+        except Exception as e:
+            log.warning("Cancel after a failed mode reset also failed: %s", e)
+
+    def set_permission_callback(self, ask_permission: PermissionCallback | None) -> None:
+        self._ask_permission = ask_permission
+
+    async def cancel(self, conversation: str) -> None:
+        sid = self._sessions.get(conversation)
+        if sid is None:
+            self._cancel_before_start.add(conversation)  # the turn is still opening its session
+            return
+        # ACP: after session/cancel every pending permission request is
+        # answered "cancelled"; withdraw the owner's open questions first,
+        # and refuse any answer that arrives from here on
+        self._cancel_requested.add(sid)
+        for task in list(self._asking.get(sid, ())):
+            task.cancel()
+        if self._conn is not None:
+            await self._conn.cancel(session_id=sid)
+
+    # ── permissions (answered on Signal in G3.3) ─────────────────────────────
+
+    async def _answer_permission(self, session_id, tool_call, options):
+        cancelled = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        allowed = False
+        conversation = self._conversation_of.get(session_id)
+        tool = _tool_name(tool_call)
+        detail = _tool_detail(tool_call)
+        call_id = getattr(tool_call, "tool_call_id", None)
+        running = session_id in self._collecting
+        # the title often carries the command or path: full title at DEBUG only
+        log.info("Agent permission request: %s tool (session %s, call %s, %s)",
+                 getattr(tool_call, "kind", None) or "a", session_id, call_id,
+                 "turn running" if running else "no turn running")
+        log.debug("Agent permission request title: %s", tool)
+        if not running:
+            # ACP permission requests belong to a prompt turn; one after the turn
+            # ended (or before it began) is not put to the owner
+            return cancelled
+        decided = self._decided.get(session_id)  # this turn's answers
+        previous = decided.get(call_id) if decided is not None and call_id is not None else None
+        if previous is not None and (not previous[2] or previous[:2] == (tool, detail)):
+            # a deny holds for anything under that id; an allow only for what was shown
+            allowed = previous[2]
+            log.info("Repeat request for call %s: reusing the owner's answer (%s)",
+                     call_id, "allow" if allowed else "deny")
+        elif self._ask_permission is not None and conversation is not None:
+            ask = asyncio.ensure_future(self._ask_permission(PermissionRequest(
+                conversation=conversation, tool=tool, description=detail)))
+            self._asking.setdefault(session_id, set()).add(ask)
+            try:
+                allowed = await ask
+            except asyncio.CancelledError:
+                if ask.cancelled() and not _cancelling():
+                    return cancelled  # withdrawn by cancel(): the turn is ending
+                raise
+            except Exception as e:
+                log.warning("Permission request failed, denying: %s", e)
+                allowed = False
+            finally:
+                self._asking.get(session_id, set()).discard(ask)
+            # into this turn's answers only: an ask that outlived its turn must
+            # not leave an answer for the next one
+            if call_id is not None and decided is not None and self._decided.get(session_id) is decided:
+                decided[call_id] = (tool, detail, bool(allowed))
+        if session_id in self._cancel_requested:
+            return cancelled  # the turn was cancelled while the owner was answering
+        # by kind, never by position; never an "always" option
+        kind = "allow_once" if allowed else "reject_once"
+        option = next((o for o in options if o.kind == kind), None)
+        if option is None:
+            if allowed:
+                log.warning("Agent offered no allow_once option; answering cancelled")
+            return cancelled
+        return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+
+
+def _cancelling() -> bool:
+    task = asyncio.current_task()
+    return bool(task and task.cancelling())
+
+
+def _tool_name(tool_call) -> str:
+    return getattr(tool_call, "title", None) or getattr(tool_call, "name", None) or "a tool"
+
+
+_FIRST_KEYS = ("command", "file_path", "path", "url", "pattern", "query")
+
+
+def _tool_detail(tool_call) -> str:
+    """The tool input, whole (the broker marks any cut it makes), with the
+    fields that say what will happen first."""
+    raw = getattr(tool_call, "raw_input", None)
+    if raw is None:
+        return str(getattr(tool_call, "kind", "") or "")
+    import json
+    if isinstance(raw, dict):
+        raw = {**{k: raw[k] for k in _FIRST_KEYS if k in raw},
+               **{k: v for k, v in raw.items() if k not in _FIRST_KEYS}}
+    try:
+        return json.dumps(raw, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(raw)
+
+
+def _version() -> str:
+    try:
+        return _pkg_version("hollerback")
+    except Exception:
+        return "0"

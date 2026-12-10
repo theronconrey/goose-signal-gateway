@@ -61,6 +61,7 @@ def version():
 # ── start ─────────────────────────────────────────────────────────────────────
 
 def _build_gateway(cfg: Config, acct: str):
+    from .backends import build_backend
     from .gateway import Gateway
 
     return Gateway(
@@ -78,6 +79,10 @@ def _build_gateway(cfg: Config, acct: str):
         mcp_style_prompt=cfg.signal.style_prompt,
         signal_cli_host=cfg.daemon.signal_cli_host,
         signal_cli_port=cfg.daemon.signal_cli_port,
+        agent_backend=build_backend(cfg.agent, namespace=acct),
+        agent_busy=cfg.agent.busy,
+        owner=cfg.access.owner,
+        permission_timeout=cfg.agent.permission_timeout,
     )
 
 

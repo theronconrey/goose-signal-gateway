@@ -210,6 +210,31 @@ class SignalConfig:
 
 
 @dataclass
+class AgentConfig:
+    # what answers trusted Signal messages; "none" leaves that to MCP clients
+    backend: str = "none"
+    # a message arriving while its conversation's turn runs: "queue" or "cancel"
+    busy: str = "queue"
+    # acp-stdio: the agent command (argv list), its working directory, and the
+    # environment variable names passed through to it (PATH and HOME always are)
+    command: list[str] = field(default_factory=list)
+    cwd: str | None = None
+    inherit_env: list[str] = field(default_factory=list)
+    # the agent session mode that asks before tool use (requests go to
+    # access.owner on Signal), and how long an unanswered request waits
+    permission_mode: str | None = None  # None: the backend's own (default / approve)
+    permission_timeout: float = 300.0
+    # which agent session each conversation uses, so restarts can resume it
+    sessions_file: Path = field(default_factory=lambda: _STATE / "agent-sessions.json")
+    # acp-goose: the goose serve WebSocket URL (ws://127.0.0.1:3284/acp) and its
+    # GOOSE_SERVER__SECRET_KEY, or discover a goose serve run by this user
+    url: str | None = None
+    secret: str | None = None
+    discover: bool = False
+    tls_cert: str | None = None  # for wss://; default ~/.config/goose/tls/server.pem
+
+
+@dataclass
 class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     access: AccessConfig = field(default_factory=AccessConfig)
@@ -217,6 +242,7 @@ class Config:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     signal: SignalConfig = field(default_factory=SignalConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
     home_conversation: str | None = None
 
 
@@ -251,6 +277,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     lo = raw.get("logging") or {}
     mc = raw.get("mcp") or {}
     sg = raw.get("signal") or {}
+    ag = raw.get("agent") or {}
 
     agents_raw = mc.get("agents", [])
     if agents_raw:
@@ -296,8 +323,66 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         signal=SignalConfig(
             style_prompt=sg.get("style_prompt"),
         ),
+        agent=_agent(ag),
         home_conversation=raw.get("home_conversation"),
     )
+
+
+def _agent(ag: dict) -> AgentConfig:
+    from .agent_router import BUSY_POLICIES
+    from .backends import BACKENDS
+    backend = ag.get("backend", "none")
+    busy = ag.get("busy", "queue")
+    if backend not in BACKENDS:
+        raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {backend!r}")
+    if busy not in BUSY_POLICIES:
+        raise ValueError(f"agent.busy must be one of {', '.join(BUSY_POLICIES)}, got {busy!r}")
+    command = ag.get("command") or []
+    if isinstance(command, str):
+        import shlex
+        command = shlex.split(command)
+    if not isinstance(command, list) or not all(isinstance(c, str) and c for c in command):
+        raise ValueError(f"agent.command must be a command line or a list of strings, got {command!r}")
+    if backend == "acp-stdio" and not command:
+        raise ValueError("agent.backend acp-stdio needs agent.command, e.g. claude-agent-acp")
+    inherit = ag.get("inherit_env") or []
+    if not isinstance(inherit, list) or not all(isinstance(v, str) and v for v in inherit):
+        raise ValueError(f"agent.inherit_env must be a list of variable names, got {inherit!r}")
+    cwd = ag.get("cwd")
+    if cwd is not None and not isinstance(cwd, str):
+        raise ValueError(f"agent.cwd must be a path, got {cwd!r}")
+    mode = ag.get("permission_mode")
+    if backend == "acp-goose" and mode == "default":
+        # configs saved before acp-goose existed wrote claude-agent-acp's mode name
+        logging.getLogger(__name__).warning(
+            "agent.permission_mode 'default' is claude-agent-acp's mode; goose serve has none, "
+            "so its own prompting mode ('approve') is used. Remove the setting to silence this.")
+        mode = None
+    if mode is not None and (not isinstance(mode, str) or not mode):
+        raise ValueError(f"agent.permission_mode must be a mode name, got {mode!r}")
+    timeout = ag.get("permission_timeout", 300)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 10 <= timeout <= 3600:
+        raise ValueError(f"agent.permission_timeout must be 10-3600 seconds, got {timeout!r}")
+    url, secret, discover = ag.get("url"), ag.get("secret"), ag.get("discover", False)
+    if url is not None and (not isinstance(url, str) or not url.startswith(("ws://", "wss://"))):
+        raise ValueError(f"agent.url must be a ws:// or wss:// URL, got {url!r}")
+    if secret is not None and not isinstance(secret, str):
+        raise ValueError("agent.secret must be a string (quote it in config.yaml)")
+    tls_cert = ag.get("tls_cert")
+    if tls_cert is not None and not isinstance(tls_cert, str):
+        raise ValueError(f"agent.tls_cert must be a path, got {tls_cert!r}")
+    if not isinstance(discover, bool):
+        raise ValueError(f"agent.discover must be true or false, got {discover!r}")
+    if backend == "acp-goose" and not url and not discover:
+        raise ValueError("agent.backend acp-goose needs agent.url (with agent.secret) or agent.discover: true")
+    sessions_file = ag.get("sessions_file")
+    if sessions_file is not None and not isinstance(sessions_file, str):
+        raise ValueError(f"agent.sessions_file must be a path, got {sessions_file!r}")
+    return AgentConfig(backend=backend, busy=busy, command=command, cwd=cwd, inherit_env=inherit,
+                       permission_mode=mode, permission_timeout=float(timeout),
+                       sessions_file=Path(os.path.expanduser(sessions_file)) if sessions_file
+                       else _STATE / "agent-sessions.json",
+                       url=url, secret=secret, discover=discover, tls_cert=tls_cert)
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -330,6 +415,20 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
         },
         "signal": {
             "style_prompt": config.signal.style_prompt,
+        },
+        "agent": {
+            "backend": config.agent.backend,
+            "busy": config.agent.busy,
+            "command": config.agent.command,
+            "cwd": config.agent.cwd,
+            "inherit_env": config.agent.inherit_env,
+            "permission_mode": config.agent.permission_mode,
+            "permission_timeout": config.agent.permission_timeout,
+            "sessions_file": str(config.agent.sessions_file),
+            "url": config.agent.url,
+            "secret": config.agent.secret,
+            "discover": config.agent.discover,
+            "tls_cert": config.agent.tls_cert,
         },
         "home_conversation": config.home_conversation,
     }

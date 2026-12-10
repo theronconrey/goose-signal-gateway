@@ -42,7 +42,7 @@ status = "done"
 [[milestone]]
 id = "M3"
 title = "ACP backend: hollerback drives any ACP agent"
-status = "active"
+status = "done"
 
 [[milestone]]
 id = "M4"
@@ -798,7 +798,7 @@ paths = ["src/hollerback", "tests"]
 id = "G3.6"
 milestone = "M3"
 title = "Shared backend with Goose Desktop (docs)"
-outcome = "Documented and verified: hollerback uses a `goose serve` that Desktop attaches to via GOOSE_EXTERNAL_BACKEND, so Signal sessions show in Desktop's session list. README documents the agent section and its limits."
+outcome = "Documented and verified: with agent.discover, hollerback uses Goose Desktop's own goose serve, so Signal sessions show in Desktop's session list (with Include ACP sessions ticked). README documents the agent section and its limits. (Detailed plan assumed GOOSE_EXTERNAL_BACKEND; the G3.4 live run showed discovery of Desktop's server is the simpler, verified path.)"
 depends = ["G3.4", "G3.5"]
 paths = ["README.md", "src/hollerback/cli.py", "tests"]
 
@@ -884,3 +884,9 @@ title = "parse_envelope excludes the gateway's own account by number only; also 
 
 [[backlog]]
 title = "gate.py find_pii flags Unicode code point ranges like U+2066-2069 as phone numbers (the +E.164 pattern); require no letter before the + (found in G2.5 review)"
+
+[[backlog]]
+title = "agent-sessions.json keeps entries under an old agent key (gateway account, agent command, cwd) forever after any of those change in config; prune keys not used by the current config at startup (found in G3.5 review)"
+
+[[backlog]]
+title = "gateway.py's module docstring still says hollerback never replies on an agent's behalf; with an agent backend it does (found in G3.6 review; src change deferred so the M3 gate's receipts stay fresh)"

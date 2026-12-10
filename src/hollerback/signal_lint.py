@@ -54,3 +54,41 @@ def detect_structural_markdown(text: str) -> str | None:
         + ", ".join(problems)
         + ". Rewrite as prose paragraphs — bare URLs, no headings/fences/lists — and resend."
     )
+
+
+def _unlink(m: re.Match) -> str:
+    text, url = m.group(0)[1:].split("](", 1)
+    return f"{text} ({url[:-1]})"
+
+
+def flatten_markdown(text: str) -> str:
+    """Rewrite structural Markdown as plain text Signal displays well.
+
+    For text hollerback sends on an agent's behalf (M3 backends), where there is
+    no tool call to reject and retry: headings lose their #, bullet markers
+    become •, [text](url) becomes "text (url)", and fence lines are dropped with
+    the code kept but indented four spaces. The result passes
+    detect_structural_markdown. Inline emphasis is left alone, as for MCP sends.
+    """
+    out = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            # code keeps its text, indented so a leading # or - can't read as
+            # a heading or bullet; only "](" is split so it isn't link syntax
+            line = "    " + line.replace("](", "] (") if line.strip() else ""
+        else:
+            # repeat until stable: "# # x" and nested links unwrap one level per pass
+            while True:
+                before = line
+                line = re.sub(r"^(\s*)#{1,6} (?=\S)", r"\1", line)
+                line = re.sub(r"^(\s*)[-*+] (?=\S)", r"\1• ", line)
+                line = _LINK_SYNTAX.sub(_unlink, line)
+                if line == before:
+                    break
+        out.append(re.sub(r"`{3,}", "`", line))  # inline fences, any length
+    # trim blank lines only: a leading code line keeps its indentation
+    return "\n".join(out).strip("\n").rstrip()

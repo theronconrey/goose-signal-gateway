@@ -20,6 +20,8 @@ from .pairing import (
     PairingFileError,
     PairingStore,
 )
+from .agent_router import AgentRouter
+from .backends import AgentBackend
 from .signal_client import IncomingMessage, SignalClient
 from .trust import TrustPolicy
 
@@ -50,6 +52,10 @@ class Gateway:
         mcp_style_prompt: str | None = None,
         signal_cli_host: str = "127.0.0.1",
         signal_cli_port: int = 8080,
+        agent_backend: AgentBackend | None = None,
+        agent_busy: str = "queue",
+        owner: str | None = None,
+        permission_timeout: float = 300.0,
     ):
         if mcp_enabled and not mcp_agents:
             raise ValueError(
@@ -87,6 +93,20 @@ class Gateway:
         self._signal_cli_host = signal_cli_host
         self._signal_cli_port = signal_cli_port
 
+        # optional: an agent answers trusted messages (M3); None leaves that to MCP clients
+        self._router = AgentRouter(agent_backend, self._send_agent_reply, agent_busy,
+                                   is_allowed=self._agent_sender_trusted) \
+            if agent_backend is not None else None
+        self._agent_numbers: dict[str, str | None] = {}  # aci -> number, for the trust re-check
+        # the agent's tool-use requests go to the owner on Signal
+        self._broker = None
+        if agent_backend is not None:
+            from .agent_permissions import PermissionBroker
+            self._broker = PermissionBroker(owner, self._send_to_owner, timeout=permission_timeout,
+                                            describe_sender=self._describe_sender)
+            if hasattr(agent_backend, "set_permission_callback"):
+                agent_backend.set_permission_callback(self._broker.ask)
+
         self._tasks: set[asyncio.Task] = set()
         self._accepting = True
         self._intake_task: asyncio.Task | None = None
@@ -115,6 +135,10 @@ class Gateway:
             log.info("MCP server starting on port %d", self._mcp_port)
         else:
             log.warning("MCP server disabled: inbound messages are buffered but no agent can read them")
+
+        if self._router is not None:
+            await self._router.start()
+            log.info("Agent backend started; it answers trusted Signal messages")
 
         if self._home_conversation:
             try:
@@ -171,6 +195,9 @@ class Gateway:
         if self._tasks:
             log.info("Draining %d in-flight message(s)...", len(self._tasks))
             await asyncio.gather(*self._tasks, return_exceptions=True)
+
+        if self._router is not None:
+            await self._router.stop()  # running agent turns are cancelled, not awaited
 
         # after the drain and before the notice: agent sends already in
         # flight finish (up to the grace period) before Signal is closed
@@ -280,6 +307,12 @@ class Gateway:
                     log.info("Pairing code %s issued for %s", code, sender)
             else:
                 await self._buffer.append(aci, number, text, msg.timestamp)
+                if self._broker is not None and self._broker.take_verdict(aci, text):
+                    pass  # the owner answering a permission request, not a new turn
+                elif self._router is not None:
+                    # under the intake lock: turns queue in arrival order
+                    self._agent_numbers[aci] = number
+                    self._router.submit(aci, text)
 
         # reply to the account, not the number: numbers can be reassigned
         try:
@@ -290,6 +323,30 @@ class Gateway:
         except Exception as e:
             log.warning("Could not send %s to %s: %s",
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
+
+
+    async def _agent_sender_trusted(self, aci: str) -> bool:
+        # asked before each agent turn and each reply: the sender may have been
+        # revoked while messages were queued or the agent was working
+        try:
+            return await asyncio.to_thread(self._trust.is_trusted, aci, self._agent_numbers.get(aci))
+        except (PairingFileError, OSError) as e:
+            log.error("Trust check failed for %s, treating as untrusted: %s", aci, e)
+            return False
+
+    async def _send_agent_reply(self, aci: str, text: str) -> None:
+        await self._signal.send(aci, text)
+
+    async def _send_to_owner(self, owner: str, text: str) -> None:
+        await self._signal.send(owner, text)
+
+    def _describe_sender(self, aci: str) -> str:
+        """Who a conversation is with, for the owner's permission prompt."""
+        owner = self._broker._owner if self._broker is not None else None
+        if owner and aci.lower() == owner:
+            return "you"
+        number = self._agent_numbers.get(aci)
+        return number if number else f"a contact with a hidden number ({aci[:8]})"
 
 
 async def _await_quietly(task: asyncio.Task) -> None:

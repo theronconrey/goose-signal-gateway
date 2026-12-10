@@ -1,0 +1,78 @@
+"""Agent backends: what answers a Signal conversation when `agent.backend` is set.
+
+The gateway only sees AgentBackend. ACP code (agent-client-protocol) lives in
+modules under this package, so nothing else imports `acp`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Protocol
+
+BACKENDS = ("none", "acp-stdio", "acp-goose")
+
+
+@dataclass(frozen=True)
+class PermissionRequest:
+    """An agent asking to use a tool during a turn (answered in G3.3)."""
+    conversation: str   # the sender's ACI
+    tool: str
+    description: str
+
+
+# answers a PermissionRequest: True allow, False deny, None no answer (treated as deny)
+PermissionCallback = Callable[[PermissionRequest], Awaitable[bool | None]]
+
+
+class AgentBackend(Protocol):
+    """One agent, many conversations. A conversation is the sender's ACI."""
+
+    async def start(self) -> None:
+        """Connect to or spawn the agent. Raises if it can't."""
+
+    async def prompt(self, conversation: str, text: str) -> str | None:
+        """Run one turn in the conversation's session (opened on first use) and
+        return the reply text, or None when the turn was cancelled or produced
+        nothing to send. The router runs it as its own task and may cancel that
+        task (shutdown, or a turn that ignored cancel()); clean up and re-raise."""
+
+    async def cancel(self, conversation: str) -> None:
+        """Cancel the conversation's running turn, if any; its prompt() then
+        returns None. The router calls this only while that turn is running and
+        waits for it to end before starting the conversation's next turn."""
+
+    async def close(self) -> None:
+        """Stop the agent. Safe to call more than once, and without start()
+        having run or succeeded."""
+
+
+def build_backend(agent_cfg, ask_permission: PermissionCallback | None = None,
+                  namespace: str = "") -> AgentBackend | None:
+    """The backend `agent_cfg` (config.AgentConfig, or just a backend name)
+    describes, or None for `none`."""
+    name = agent_cfg if isinstance(agent_cfg, str) else agent_cfg.backend
+    if name == "none":
+        return None
+    if name == "acp-stdio":
+        if isinstance(agent_cfg, str):
+            raise ValueError("agent.backend acp-stdio needs agent.command")
+        from ..session_map import SessionStore
+        from .acp_stdio import AcpStdioBackend
+        return AcpStdioBackend(agent_cfg.command, cwd=agent_cfg.cwd,
+                               inherit_env=agent_cfg.inherit_env, ask_permission=ask_permission,
+                               permission_mode=agent_cfg.permission_mode,
+                               session_store=SessionStore(agent_cfg.sessions_file),
+                               namespace=namespace)
+    if name == "acp-goose":
+        if isinstance(agent_cfg, str):
+            raise ValueError("agent.backend acp-goose needs agent.url or agent.discover")
+        from ..session_map import SessionStore
+        from .acp_goose import AcpGooseBackend
+        return AcpGooseBackend(url=agent_cfg.url, secret=agent_cfg.secret, discover=agent_cfg.discover,
+                               tls_cert=agent_cfg.tls_cert,
+                               cwd=agent_cfg.cwd, ask_permission=ask_permission,
+                               permission_mode=agent_cfg.permission_mode,
+                               session_store=SessionStore(agent_cfg.sessions_file), namespace=namespace)
+    if name in BACKENDS:
+        raise ValueError(f"agent.backend {name!r} is not available in this version yet")
+    raise ValueError(f"agent.backend must be one of {', '.join(BACKENDS)}, got {name!r}")

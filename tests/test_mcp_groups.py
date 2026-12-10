@@ -163,3 +163,13 @@ async def test_mcp_list_groups_names_unavailable(tmp_path):
 async def test_mcp_list_groups_none_trusted(tmp_path):
     mcp, signal = server(tmp_path, groups=())
     assert await call(mcp, "list_signal_groups") == []
+
+
+async def test_mcp_get_messages_groups_hide_member_number(tmp_path):
+    # M5 review follow-up: no member's number on a group entry; DMs unchanged
+    mcp, _ = server(tmp_path, buffer=await filled_buffer())
+    msgs = {m["text"]: m for m in await call(mcp, "get_messages")}
+    assert msgs["in group"]["phone_number"] is None and msgs["in group"]["aci"] == "aci-1"
+    assert msgs["a dm"]["phone_number"] == TRUSTED
+    # the number filter still finds the sender's group messages
+    assert {m["text"] for m in await call(mcp, "get_messages", {"phone_number": TRUSTED})} == {"a dm", "in group"}

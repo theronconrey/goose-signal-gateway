@@ -372,3 +372,12 @@ def test_groups_cli_trust_warns_under_open_policy(tmp_path, monkeypatch):
     path2 = write_config(tmp_path / "pairing", [])  # default dm_policy: pairing
     r = CliRunner().invoke(cli, ["--config", str(path2), "groups", "trust", GID2])
     assert r.exit_code == 0 and "dm_policy is open" not in r.output
+
+
+def test_groups_cli_trust_warns_under_open_policy_when_already_trusted(tmp_path, monkeypatch):
+    path = write_config(tmp_path, [GID2])
+    raw = yaml.safe_load(path.read_text()); raw["access"]["dm_policy"] = "open"
+    path.write_text(yaml.dump(raw))
+    monkeypatch.setattr("hollerback.cli._signal_groups", lambda cfg: FOUND)
+    r = CliRunner().invoke(cli, ["--config", str(path), "groups", "trust", GID2])
+    assert r.exit_code == 0 and "Already trusted" in r.output and "dm_policy is open" in r.output

@@ -159,3 +159,14 @@ async def test_channel_group_events_carry_trusted_groups_only(served):
             except TimeoutError:
                 pass
     assert texts == ["trusted group", "a dm"]
+
+
+def test_channel_group_notification_has_no_sender_number():
+    # M5 review follow-up: a reply goes to the whole group, so the number stays out
+    from hollerback.channel import channel_notification
+    base = {"aci": "bbbbbbbb-0000-4000-8000-000000000002", "phone_number": "+15550001111",
+            "text": "hi", "timestamp": 1}
+    g = channel_notification({**base, "group_id": "R0lE", "group_name": "G"})["params"]["meta"]
+    assert "sender_number" not in g and g["chat_id"] == "group:R0lE"
+    d = channel_notification(base)["params"]["meta"]
+    assert d["sender_number"] == "+15550001111"

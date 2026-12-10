@@ -38,10 +38,10 @@ _STATE = Path.home() / ".local" / "state" / "hollerback"  # same default as conf
 DEFAULT_PAIRING_PATH = _STATE / "pairing.json"
 
 
-GROUP_PREFIX = "group:"
+GROUP_PREFIX = "group:"  # agent conversation id of a Signal group: "group:<group id>"
 
 OPEN_GROUPS_WARNING = ("dm_policy is open and groups are trusted: under open everyone counts as "
-                       "trusted, so ANY member of a trusted group who addresses the gateway is heard")  # agent conversation id of a Signal group: "group:<group id>"
+                       "trusted, so ANY member of a trusted group who addresses the gateway is heard")
 
 
 def group_prompt(who: str, text: str) -> str:

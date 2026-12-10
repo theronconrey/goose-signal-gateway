@@ -268,7 +268,12 @@ def build_mcp_server(
                 continue  # group untrusted since: withhold what it buffered
             if not sender_ok(m):
                 continue
-            out.append({**m, "group_id": m.get("group_id"), "group_name": m.get("group_name")})
+            entry = {**m, "group_id": m.get("group_id"), "group_name": m.get("group_name")}
+            if entry["group_id"] is not None:
+                # the reply goes to the whole group, and the sender may have
+                # hidden their number from it: the agent gets the aci only
+                entry["phone_number"] = None
+            out.append(entry)
         return out
 
     @mcp.tool()
@@ -290,6 +295,8 @@ def build_mcp_server(
         since: optional Unix timestamp (ms) — only return messages newer than this.
         group_id: optional filter — only messages from this group.
         Returns list of {"phone_number", "aci", "text", "timestamp", "seq", "group_id", "group_name"}.
+        phone_number is always None on a group message: never put a member's
+        number in a group reply.
         """
         msgs = await message_buffer.get(phone_number=phone_number, since=since)
         if group_id is not None:

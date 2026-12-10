@@ -1272,7 +1272,7 @@ paths = ["src/hollerback", "tests"]
 
   [[goal.check]]
   id = "not-dm"
-  desc = "test *guest_not_dm*: a guest's direct message is handled exactly as an untrusted sender's (pairing code under pairing, dropped under allowlist), and guests never appear in list_signal_contacts"
+  desc = "test *guest_not_dm*: a guest's direct message is never heard (not buffered, never reaches an agent, no read receipt; since G6.5 it gets a plain reply instead of a pairing code), and guests never appear in list_signal_contacts"
   run = "uv run pytest -q -k guest_not_dm"
 
   [[goal.check]]

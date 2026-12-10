@@ -103,7 +103,9 @@ contain structural Markdown (headings, code fences, multi-line bullet lists,
 `[text](url)` link syntax) with an error telling the agent to rewrite as prose.
 This is enforcement-at-the-tool-boundary: every MCP client sees the same
 description-in-context plus server-side lint, so the rule does not depend on
-any one agent's memory. Message content is never modified — length and inline
+any one agent's memory. Message content is never modified (MCP sends and the
+channel; agent-backend replies are the exception: `flatten_markdown` rewrites
+their structural Markdown, since there is no tool call to reject) — length and inline
 emphasis pass through untouched. See `src/hollerback/signal_lint.py`. Extra
 owner-specific style guidance can be appended via `signal.style_prompt` in
 `config.yaml` (rendered into the tool description).

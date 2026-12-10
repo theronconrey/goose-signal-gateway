@@ -887,3 +887,6 @@ title = "gate.py find_pii flags Unicode code point ranges like U+2066-2069 as ph
 
 [[backlog]]
 title = "agent-sessions.json keeps entries under an old agent key (gateway account, agent command, cwd) forever after any of those change in config; prune keys not used by the current config at startup (found in G3.5 review)"
+
+[[backlog]]
+title = "gateway.py's module docstring still says hollerback never replies on an agent's behalf; with an agent backend it does (found in G3.6 review; src change deferred so the M3 gate's receipts stay fresh)"

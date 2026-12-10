@@ -8,9 +8,9 @@ We're Goose users. We're Signal users. We wanted the two to talk to each other. 
 
 ## What it is
 
-A small daemon on your Linux box that gives your agents a dedicated Signal number. Trusted people message the number; hollerback holds their messages until an agent reads them. Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - reads those messages and sends replies through the same gateway as tools.
+A small daemon on your Linux box that gives your agents a dedicated Signal number. Trusted people message the number; hollerback holds their messages until an agent reads them. Any MCP client - Claude CLI, Claude Desktop, Cursor, Goose Desktop - reads those messages and sends replies through the same gateway as tools. Optionally, an [agent backend](#agent-backends) - claude-agent-acp or Goose - answers them itself.
 
-Built on [signal-cli](https://github.com/AsamK/signal-cli). Agents connect over MCP (streamable HTTP, per-agent Bearer keys). hollerback never replies on an agent's behalf.
+Built on [signal-cli](https://github.com/AsamK/signal-cli). MCP clients connect over streamable HTTP with per-agent Bearer keys; agent backends over ACP. Without an agent backend, hollerback never replies on an agent's behalf.
 
 > **Status:** Prototype. Core loop implemented, smoke-tested in production on Fedora. See [What doesn't work yet](#what-doesnt-work-yet).
 
@@ -20,7 +20,7 @@ Built on [signal-cli](https://github.com/AsamK/signal-cli). Agents connect over 
 
 Goose v1.26.0 shipped an experimental first-party `goose gateway telegram` for reaching goose from Telegram.
 
-hollerback is separate from Goose and speaks Signal. It doesn't drive any one agent: it is an MCP server, so Goose Desktop is one client among several.
+hollerback is separate from Goose and speaks Signal. As an MCP server it doesn't drive any one agent, so Goose Desktop is one client among several. With the `acp-goose` [agent backend](#agent-backends) it drives `goose serve` over ACP instead, including Goose Desktop's own server.
 
 We built this because we want to use it today.
 
@@ -82,6 +82,7 @@ signal-cli daemon (HTTP, default 127.0.0.1:8080)
 hollerback                          ← this repo
       │  ├─ trust check (access.dm_policy)    untrusted senders never reach an agent
       │  ├─ inbound buffer (in memory)        use case 1: read with get_messages
+      │  ├─ agent backend (optional, ACP)     claude-agent-acp or goose serve answers; tool use asks the owner
       │  └─ MCP server (port 7322)            use cases 1 and 2: send_signal_message
       │            │
       │            ├──► Goose Desktop  ─┐
@@ -89,10 +90,10 @@ hollerback                          ← this repo
       │            ├──► Claude Desktop  │
       │            └──► Cursor etc.    ─┘
       ▼
-Signal (phone)   ◄── replies sent by agents
+Signal (phone)   ◄── replies sent by agents (or by hollerback, for an agent backend)
 ```
 
-One process, two surfaces (Signal and MCP), one state.
+One process, two surfaces (Signal and MCP), one state; with an agent backend, a third (ACP).
 
 ---
 
@@ -446,7 +447,7 @@ agent:
   secret: "<GOOSE_SERVER__SECRET_KEY of that goose serve>"
 ```
 
-Or `discover: true` instead of `url` and `secret`: hollerback finds a `goose serve` run by your user and reads its port and secret from that process. With Goose Desktop open, that is Desktop's own server (preferred over others); it uses TLS with Goose's self-signed certificate, `~/.config/goose/tls/server.pem`, which hollerback trusts (`agent.tls_cert` names a different file). hollerback only uses a process that itself holds the listening socket, so the secret is never sent to anything else on that port. A wrong secret or an untrusted certificate is reported as an error that names the setting, not retried.
+Or `discover: true` instead of `url` and `secret`: hollerback finds a `goose serve` run by your user and reads its port and secret from that process. With Goose Desktop open, that is Desktop's own server (preferred over others); it uses TLS with Goose's self-signed certificate, `~/.config/goose/tls/server.pem`, which hollerback trusts (`agent.tls_cert` names a different file). hollerback only uses a process that itself holds the listening socket, so the secret is never sent to anything else on that port. A wrong secret or an untrusted certificate is reported as an error that names the setting.
 
 **Conversations.** Each sender gets their own agent session. One turn runs at a time per sender: with `agent.busy: queue` (default) later messages wait their turn; with `cancel` a new message cancels the running turn. The agent's reply is sent as one Signal message, with Markdown headings, lists, code fences and links rewritten as plain text.
 
@@ -464,7 +465,7 @@ Reply `yes <code>` or `no <code>`. Only the owner's replies count, and they aren
 
 ### Signal conversations in Goose Desktop
 
-With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goose serve`, so the conversations it starts for Signal senders are Goose sessions like any other. Desktop lists them once **Include ACP sessions** is ticked in its session history; they carry an **ACP** badge. Desktop has to be running when the gateway starts. If Desktop restarts later, the next message finds its new server and reconnects.
+With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goose serve`, so the conversations it starts for Signal senders are Goose sessions like any other. Desktop lists them once **Include ACP sessions** is ticked in its session history; they carry an **ACP** badge. The agent has to be reachable when the gateway starts: if it isn't (Desktop not open, a wrong secret, an untrusted certificate, a bad `agent.command`), the whole gateway exits with that error. Under `hollerback start --detach`, systemd starts it again every 5 seconds, so it comes up once Desktop is open. After startup, a failed connection gets the sender an error reply and is tried again on the next message; if Desktop restarts, the next message finds its new server and reconnects.
 
 ---
 

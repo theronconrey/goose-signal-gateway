@@ -139,6 +139,8 @@ Or install the current code from source:
 uv tool install git+https://github.com/theronconrey/hollerback
 ```
 
+The steps below use the `hollerback` command that `uv tool install` puts on your PATH. From a clone, run each one as `uv run hollerback ...` inside the repo.
+
 ---
 
 ## Setup
@@ -183,7 +185,7 @@ systemctl --user enable --now signal-cli@+1XXXXXXXXXX
 **3. Run the setup wizard**
 
 ```bash
-uv run hollerback setup
+hollerback setup
 ```
 
 The wizard checks prerequisites, asks for your bot number and access policy, writes `~/.config/hollerback/config.yaml`, and writes your first agent key to `~/.config/hollerback/agent-keys/default.key` (mode 0600). It prints ready-to-paste connection settings for Claude CLI, the Claude Code channel and Goose Desktop.
@@ -191,13 +193,13 @@ The wizard checks prerequisites, asks for your bot number and access policy, wri
 **4. Start the gateway:**
 
 ```bash
-uv run hollerback start --detach
+hollerback start --detach
 ```
 
 **5. Verify**
 
 ```bash
-uv run hollerback doctor
+hollerback doctor
 ```
 
 All green means you're ready. Two rows commonly fail on a fresh setup:

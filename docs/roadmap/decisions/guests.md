@@ -32,6 +32,19 @@ direct messages (paired or in `access.allowed_users`) stay "contacts".
    owner's other groups, even ones shared with other guests. Agent backends
    reply only in the conversation's own group.
 
+7. **Your membership opens a group, for you and contacts too (2026-12-10,
+   after reviewing the behaviour diagram).** Trust follows people: in any
+   group the owner is currently a member of, the owner and contacts are heard
+   when they address the gateway, as guests are. `access.trusted_groups`
+   stays, only for groups the owner is not in. Strangers are never heard in a
+   group. MCP clients and the channel may answer in an untrusted group while a
+   message from someone heard there is still visible to them.
+8. **A guest's direct message gets one plain reply (2026-12-10).** "I only
+   talk with you in the groups we share. Mention me there." No pairing code,
+   nothing buffered, nothing reaches an agent; sent at most once every 10
+   minutes per guest. This replaces decision 2's "handled like any untrusted
+   sender's" for guests; a guest still gets nothing else in a DM.
+
 Notes for implementers:
 
 - The tool kind is declared by the agent backend, not by the guest. A guest

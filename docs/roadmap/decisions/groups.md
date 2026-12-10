@@ -34,3 +34,11 @@ and it would hand every group message to an agent that wasn't asked.
   DM, never to the group.
 - Each group is its own agent conversation, with its own session and busy
   queue.
+
+## Update (M6, 2026-12-10)
+
+The owner's membership now opens a group as well: in any group the owner is
+currently in, the owner and contacts are heard when they address the gateway,
+without `groups trust`. `access.trusted_groups` remains for groups the owner
+is not in. "Only trusted contacts" and "only when addressed" still hold. See
+decisions/guests.md, decision 7.

@@ -1380,11 +1380,39 @@ paths = ["src/hollerback", "tests", "README.md"]
   run = "uv run pytest -q"
 
 [[goal]]
+id = "G6.5"
+milestone = "M6"
+title = "Your membership opens a group; guests get a plain DM reply"
+outcome = "Owner decisions 7 and 8 (decisions/guests.md, after the behaviour diagram). In any group the owner is currently a member of, the owner and contacts are heard when they address the gateway, as guests are; access.trusted_groups still opens groups the owner is not in; strangers never. The same rule applies at read time (get_messages, /events, channel) and before each agent turn and reply; MCP clients and the channel may answer in an untrusted group while a heard message from it is visible. A guest's direct message gets one plain reply, at most every 10 minutes, with no pairing code and nothing buffered."
+depends = ["G6.3"]
+paths = ["src/hollerback", "tests", "README.md"]
+
+  [[goal.check]]
+  id = "member-opens"
+  desc = "test *member_opens*: owner and contacts heard in an untrusted group the owner is in; not when the owner isn't a member, the lookup fails, or the sender is a stranger; trusted groups without the owner still work for contacts"
+  run = "uv run pytest -q -k member_opens"
+
+  [[goal.check]]
+  id = "recheck"
+  desc = "test *member_recheck*: the owner leaving withholds contacts' buffered entries and skips queued turns and replies; MCP/channel answer only where a heard message is visible"
+  run = "uv run pytest -q -k member_recheck"
+
+  [[goal.check]]
+  id = "guest-dm"
+  desc = "test *guest_dm_reply*: a guest's DM gets the plain reply (rate-limited), no pairing code, nothing buffered, under pairing and allowlist"
+  run = "uv run pytest -q -k guest_dm_reply"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
 id = "G6.GATE"
 milestone = "M6"
 title = "M6 exit gate"
 outcome = "All M6 goals closed, a full regression sweep passes at one commit, 0.5.0 built, tagged, released on GitHub and published to PyPI, live checked with a real guest, the next milestone rolled."
-depends = ["G6.1", "G6.2", "G6.3", "G6.4"]
+depends = ["G6.1", "G6.2", "G6.3", "G6.4", "G6.5"]
 paths = ["src", "tests", "pyproject.toml", "README.md"]
 
   [[goal.check]]

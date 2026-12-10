@@ -1248,3 +1248,6 @@ title = "Report Signal safety-number changes for paired contacts and require re-
 
 [[backlog]]
 title = "If the own-ACI lookup keeps failing, its warning repeats on every event-stream reconnect and adds up to 5 s per reconnect; log once and back off (found in G4.3 review round 2)"
+
+[[backlog]]
+title = "Removing the gateway's @mention from mid-sentence leaves a double space in the text handed on ('to  can'); collapse it (found in the G5.GATE live check)"

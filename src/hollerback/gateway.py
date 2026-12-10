@@ -86,6 +86,8 @@ class Gateway:
         self._groups = trusted_groups
         self._group_prefix = group_prefix
         self._guests = guests
+        self._owner = owner.lower() if owner else None
+        self._guest_access_obj = None  # built on first use, once the Signal client exists
 
         pairing_store: PairingStore | None = None
         if dm_policy == "pairing":
@@ -264,6 +266,7 @@ class Gateway:
             port=self._mcp_port,
             style_prompt=self._mcp_style_prompt,
             groups=self._groups,
+            guest_access=self._guest_access(),
         )
         config = uvicorn.Config(
             mcp.streamable_http_app(),
@@ -365,25 +368,48 @@ class Gateway:
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
 
 
+    def _guest_access(self):
+        """GuestAccess over this gateway's Signal client (built lazily: the
+        client is created in start())."""
+        if self._guest_access_obj is None and self._signal is not None:
+            from .groups import GroupMembers
+            from .guests import GuestAccess
+            self._guest_access_obj = GuestAccess(self._guests, GroupMembers(self._signal), self._owner)
+        return self._guest_access_obj
+
+    async def _group_role(self, group_id: str, aci: str, number: str | None) -> str | None:
+        """Who this sender is in this group right now: 'owner' or 'contact'
+        (trusted group and trusted on their own, the M5 rule), 'guest' (a
+        guest, with the owner and them both current members), or None (not
+        heard). Fails closed."""
+        if self._groups is not None:
+            try:
+                group_ok = await asyncio.to_thread(self._groups.is_trusted, group_id)
+            except Exception as e:
+                log.error("Group trust check failed, treating it as untrusted: %s", e)
+                group_ok = False
+            if group_ok:
+                try:
+                    trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
+                except (PairingFileError, OSError) as e:
+                    log.error("Trust check failed for %s, treating as untrusted: %s", aci, e)
+                    trusted = False
+                if trusted:
+                    return "owner" if self._owner and aci.lower() == self._owner else "contact"
+        access = self._guest_access()
+        if access is not None and await access.check(group_id, aci) is not None:
+            return "guest"
+        return None
+
     async def _handle_group(self, msg: IncomingMessage):
-        """A group message is buffered only if the group is trusted, it
-        addresses the gateway and its sender is trusted on their own
-        (docs/roadmap/decisions/groups.md). Everything else is dropped
-        silently: no reply, read receipt or pairing code."""
+        """A group message is buffered only if it addresses the gateway and
+        its sender is heard there: trusted on their own in a trusted group
+        (docs/roadmap/decisions/groups.md), or a guest in a group the owner is
+        in (decisions/guests.md). Everything else is dropped silently: no
+        reply, read receipt or pairing code."""
         from .groups import addressed_text
         aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
-        if self._groups is None:
-            log.debug("Dropping group message from %s: no trusted groups", sender)
-            return
         async with self._intake_lock:
-            try:
-                group_ok = await asyncio.to_thread(self._groups.is_trusted, msg.group_id)
-            except Exception as e:
-                log.error("Group trust check failed, dropping message: %s", e)
-                return  # fail closed
-            if not group_ok:
-                log.debug("Dropping group message from %s: group not trusted", sender)
-                return
             own_aci = self._signal.own_aci if self._signal is not None else None
             try:
                 text = addressed_text(msg, own_aci, self._group_prefix)
@@ -393,26 +419,23 @@ class Gateway:
             if text is None:
                 log.debug("Dropping group message from %s: not addressed to the gateway", sender)
                 return
-            try:
-                trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
-            except (PairingFileError, OSError) as e:
-                log.error("Trust check failed for %s, dropping message: %s", sender, e)
-                return  # fail closed
-            if not trusted:
-                log.debug("Dropping group message from %s: sender not trusted", sender)
+            role = await self._group_role(msg.group_id, aci, number)
+            if role is None:
+                log.debug("Dropping group message from %s: not heard in this group", sender)
                 return
             if await self._dedup.seen(msg.timestamp, text, aci):
                 return
-            log.info("Signal ← %s in group %s: %r", sender, msg.group_name or "(unnamed)", text[:80])
+            log.info("Signal ← %s%s in group %s: %r", sender, " (guest)" if role == "guest" else "",
+                     msg.group_name or "(unnamed)", text[:80])
             await self._buffer.append(aci, number, text, msg.timestamp,
-                                      group_id=msg.group_id, group_name=msg.group_name)
+                                      group_id=msg.group_id, group_name=msg.group_name, role=role)
             if self._router is not None:
                 # each group is its own agent conversation; under the intake
                 # lock, so turns queue in arrival order
                 self._agent_numbers[aci] = number
                 self._group_names[msg.group_id] = msg.group_name
                 self._router.submit(GROUP_PREFIX + msg.group_id,
-                                    group_prompt(self._who(aci, number), text), sender=aci)
+                                    group_prompt(self._who(aci, role), text), sender=aci)
         try:
             await self._signal.send_read_receipt(aci, [msg.timestamp])
         except Exception as e:
@@ -420,19 +443,12 @@ class Gateway:
 
     async def _agent_sender_trusted(self, conversation: str, sender: str) -> bool:
         # asked before each agent turn and each reply: the sender (and, in a
-        # group, the group) may have been revoked while messages were queued
-        # or the agent was working
+        # group, the group or the guest's standing) may have changed while
+        # messages were queued or the agent was working
         if conversation.startswith(GROUP_PREFIX):
-            if self._groups is None:
-                return False
-            try:
-                group_ok = await asyncio.to_thread(
-                    self._groups.is_trusted, conversation[len(GROUP_PREFIX):])
-            except Exception as e:
-                log.error("Group trust check failed, treating as untrusted: %s", e)
-                return False
-            if not group_ok:
-                return False
+            role = await self._group_role(conversation[len(GROUP_PREFIX):], sender,
+                                          self._agent_numbers.get(sender))
+            return role is not None
         try:
             return await asyncio.to_thread(self._trust.is_trusted, sender, self._agent_numbers.get(sender))
         except (PairingFileError, OSError) as e:
@@ -445,13 +461,14 @@ class Gateway:
         else:
             await self._signal.send(conversation, text)
 
-    def _who(self, aci: str, number: str | None) -> str:
+    def _who(self, aci: str, role: str) -> str:
         """The sender's label in a group prompt. Never their phone number: the
         agent's reply goes to the whole group, and members may have hidden
         their number from it."""
-        owner = self._broker._owner if self._broker is not None else None
-        if owner and aci.lower() == owner:
+        if role == "owner":
             return "the gateway owner"
+        if role == "guest":
+            return f"a guest ({aci[:8]}), trusted only in this group"
         return f"a trusted member ({aci[:8]})"
 
     async def _send_to_owner(self, owner: str, text: str) -> None:

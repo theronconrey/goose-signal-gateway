@@ -431,6 +431,7 @@ def channel_cmd(ctx, agent_name, log_level):
     gateway's /events stream, so `hollerback start` must be running.
     """
     import httpx as _httpx
+    from .guests import GuestStore
     from .groups import TrustedGroups
     from .channel import Channel, serve_stdio, write_stdout
     from .pairing import PairingStore
@@ -459,7 +460,8 @@ def channel_cmd(ctx, agent_name, log_level):
 
     channel = Channel(trust=trust, events_url=url, key=agent.key, write=write_stdout,
                       owner_aci=cfg.access.owner,
-                      groups=TrustedGroups(ctx.obj["config_path"], cfg.access.trusted_groups))
+                      groups=TrustedGroups(ctx.obj["config_path"], cfg.access.trusted_groups),
+                      guests=GuestStore(cfg.guests.storage))
     asyncio.run(serve_stdio(channel))
 
 

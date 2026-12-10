@@ -157,3 +157,44 @@ def edit_trusted_groups(config_path: Path, add: str | None = None, remove: str |
             pass
         raise
     return groups
+
+
+class GroupMembers:
+    """Current members of this account's groups, from signal-cli listGroups,
+    cached for `ttl` seconds. A failed lookup gives None (callers fail
+    closed) and is not cached, so the next check tries again."""
+
+    def __init__(self, signal_client, ttl: float = 15.0, clock=None):
+        import time as _time
+        self._signal = signal_client
+        self._ttl = ttl
+        self._clock = clock or _time.monotonic
+        self._snapshot: dict[str, frozenset[str]] | None = None
+        self._at = 0.0
+        self._lock = None  # created lazily, in the running loop
+
+    async def snapshot(self) -> dict[str, frozenset[str]] | None:
+        """{group id: frozenset of member ACIs (lower case)}, or None."""
+        import asyncio
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if self._snapshot is not None and self._clock() - self._at < self._ttl:
+                return self._snapshot
+            try:
+                groups = await self._signal.list_groups()
+                snap = {g["id"]: frozenset(m["aci"] for m in g.get("members") or ())
+                        for g in groups if g.get("is_member", True)}
+            except Exception as e:
+                log.warning("Cannot list group members from signal-cli, treating guests as "
+                            "not heard: %s", e)
+                self._snapshot = None
+                return None
+            self._snapshot, self._at = snap, self._clock()
+            return snap
+
+    async def members(self, group_id: str) -> frozenset[str] | None:
+        snap = await self.snapshot()
+        if snap is None:
+            return None
+        return snap.get(group_id, frozenset())

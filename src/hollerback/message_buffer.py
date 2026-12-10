@@ -53,10 +53,13 @@ class MessageBuffer:
         return len(self._subscribers)
 
     async def append(self, aci: str, number: str | None, text: str, timestamp: int,
-                     group_id: str | None = None, group_name: str | None = None) -> None:
+                     group_id: str | None = None, group_name: str | None = None,
+                     role: str | None = None) -> None:
+        """role: 'owner', 'contact' or 'guest' for a group message (who the
+        sender was when it arrived; readers re-check). Not kept for a DM."""
         async with self._lock:
             if group_id is not None:
-                self._append_group(aci, number, text, timestamp, group_id, group_name)
+                self._append_group(aci, number, text, timestamp, group_id, group_name, role)
                 return
             if aci not in self._store:
                 if len(self._store) >= self._max_senders:
@@ -72,7 +75,7 @@ class MessageBuffer:
             self._last_seen[aci] = time.time()
             self._numbers[aci] = number
 
-    def _append_group(self, aci, number, text, timestamp, group_id, group_name) -> None:
+    def _append_group(self, aci, number, text, timestamp, group_id, group_name, role=None) -> None:
         if group_id not in self._groups:
             if len(self._groups) >= self._max_senders:
                 oldest = min(self._group_seen, key=self._group_seen.get)
@@ -81,7 +84,8 @@ class MessageBuffer:
             self._groups[group_id] = deque(maxlen=_MAX_PER_CONTACT)
         self._seq += 1
         entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp,
-                 "seq": self._seq, "group_id": group_id, "group_name": group_name}
+                 "seq": self._seq, "group_id": group_id, "group_name": group_name,
+                 "role": role or "contact"}
         self._groups[group_id].append(entry)
         self._publish(entry)
         self._group_seen[group_id] = time.time()

@@ -211,6 +211,18 @@ hollerback start              # foreground, for debugging
 
 ---
 
+## Upgrading from 0.3.0 to 0.4.0
+
+0.4.0 adds [agent backends](#agent-backends): hollerback can hand trusted senders' messages to claude-agent-acp or Goose and send the replies itself. Nothing changes unless you turn one on.
+
+| What changed | What to do |
+|--------------|------------|
+| New config section `agent`. Its default, `backend: none`, keeps 0.3.0 behaviour. | Nothing, or see [Agent backends](#agent-backends) to turn one on. |
+| New dependency: the ACP Python SDK (`agent-client-protocol`). | Run `uv sync`. |
+| With an agent backend, the agent's tool use is asked of `access.owner` on Signal. | Set `access.owner` before turning a backend on; without it every tool request is refused. |
+
+---
+
 ## Upgrading from 0.2.0 to 0.3.0
 
 0.3.0 adds the [Claude Code channel](#claude-code-channel). Existing MCP clients keep working.

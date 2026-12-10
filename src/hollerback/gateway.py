@@ -44,6 +44,11 @@ OPEN_GROUPS_WARNING = ("dm_policy is open and groups are trusted: under open eve
                        "trusted, so ANY member of a trusted group who addresses the gateway is heard")
 
 
+def _quoted_name(name: str | None) -> str:
+    from .channel import _one_line
+    return '"' + _one_line(name or "", 40).replace('"', "'") + '"' if name else "(unnamed)"
+
+
 def group_prompt(who: str, text: str) -> str:
     """What the agent sees for a group message: who said it, and that the
     reply goes to the whole group."""
@@ -130,7 +135,7 @@ class Gateway:
             self._broker = PermissionBroker(owner, self._send_to_owner, timeout=permission_timeout,
                                             describe_sender=self._describe_sender)
             if hasattr(agent_backend, "set_permission_callback"):
-                agent_backend.set_permission_callback(self._broker.ask)
+                agent_backend.set_permission_callback(self._ask_permission)
 
         self._tasks: set[asyncio.Task] = set()
         self._accepting = True
@@ -454,6 +459,36 @@ class Gateway:
         except (PairingFileError, OSError) as e:
             log.error("Trust check failed for %s, treating as untrusted: %s", sender, e)
             return False
+
+    async def _ask_permission(self, req):
+        """An agent's tool-use request. In a guest's turn, a tool whose kind is
+        on that guest's approved list is allowed once without asking (the
+        guest is re-checked now: still a guest, owner and guest still in the
+        group). Everything else is put to the owner on Signal, as before.
+        Never 'always' (decisions/guests.md)."""
+        import dataclasses
+        conv = req.conversation
+        sender = self._router.turn_sender(conv) if self._router is not None else None
+        if sender is None or not conv.startswith(GROUP_PREFIX):
+            return await self._broker.ask(req)
+        gid = conv[len(GROUP_PREFIX):]
+        role = await self._group_role(gid, sender, self._agent_numbers.get(sender))
+        if role == "guest":
+            try:
+                guest = await asyncio.to_thread(self._guests.get, sender) if self._guests else None
+            except Exception as e:
+                log.error("Guest lookup failed, asking the owner: %s", e)
+                guest = None
+            if guest is not None and req.kind and req.kind in guest.tools:
+                log.info("Allowed %s tool once for guest %s in group %s (approved kind), without asking",
+                         req.kind, sender, _quoted_name(self._group_names.get(gid)))
+                return True
+            return await self._broker.ask(dataclasses.replace(
+                req, requested_by=f"guest {sender[:8]}"))
+        if role is None:  # removed or left mid-turn: the owner decides, knowing that
+            return await self._broker.ask(dataclasses.replace(
+                req, requested_by=f"{sender[:8]}, who is no longer heard in this group"))
+        return await self._broker.ask(req)
 
     async def _send_agent_reply(self, conversation: str, text: str) -> None:
         if conversation.startswith(GROUP_PREFIX):

@@ -497,7 +497,8 @@ class AcpStdioBackend:
                      call_id, "allow" if allowed else "deny")
         elif self._ask_permission is not None and conversation is not None:
             ask = asyncio.ensure_future(self._ask_permission(PermissionRequest(
-                conversation=conversation, tool=tool, description=detail)))
+                conversation=conversation, tool=tool, description=detail,
+                kind=_tool_kind(tool_call))))
             self._asking.setdefault(session_id, set()).add(ask)
             try:
                 allowed = await ask
@@ -529,6 +530,13 @@ class AcpStdioBackend:
 def _cancelling() -> bool:
     task = asyncio.current_task()
     return bool(task and task.cancelling())
+
+
+def _tool_kind(tool_call) -> str | None:
+    """The ACP ToolKind as a plain lower-case string, or None."""
+    kind = getattr(tool_call, "kind", None)
+    kind = getattr(kind, "value", kind)
+    return kind.lower() if isinstance(kind, str) and kind else None
 
 
 def _tool_name(tool_call) -> str:

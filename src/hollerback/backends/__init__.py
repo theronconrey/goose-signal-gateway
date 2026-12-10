@@ -15,9 +15,11 @@ BACKENDS = ("none", "acp-stdio", "acp-goose")
 @dataclass(frozen=True)
 class PermissionRequest:
     """An agent asking to use a tool during a turn (answered in G3.3)."""
-    conversation: str   # the sender's ACI
+    conversation: str   # the sender's ACI, or "group:<id>"
     tool: str
     description: str
+    kind: str | None = None          # ACP ToolKind as the agent declared it (read, edit, ...)
+    requested_by: str | None = None  # set by the gateway: who the turn is for, in a group
 
 
 # answers a PermissionRequest: True allow, False deny, None no answer (treated as deny)

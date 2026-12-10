@@ -193,7 +193,7 @@ class FakeAgent:
             _log("ask", session=session_id)
             resp = await self.conn.request_permission(
                 session_id=session_id,
-                tool_call=ToolCallUpdate(tool_call_id="t1", title="Write /tmp/x.txt",
+                tool_call=ToolCallUpdate(tool_call_id="t1", title="Write /tmp/x.txt", kind="edit",
                                          raw_input={"file_path": "/tmp/x.txt", "content": "hi"}),
                 options=[PermissionOption(option_id="opt-always", name="Always", kind="allow_always"),
                          PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once"),

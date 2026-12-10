@@ -40,6 +40,7 @@ class _Conversation:
     worker: asyncio.Task | None = None
     turn: asyncio.Task | None = None
     starting: bool = False  # dequeued, trust check in progress, turn not started yet
+    sender: str | None = None  # whose message the running turn answers
     superseded: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -60,6 +61,14 @@ class AgentRouter:
 
     async def start(self) -> None:
         await self._backend.start()
+
+    def turn_sender(self, conversation: str) -> str | None:
+        """Whose message the turn running in this conversation answers, or
+        None if no turn is running."""
+        c = self._conversations.get(conversation)
+        if c is None or c.turn is None or c.turn.done():
+            return None
+        return c.sender
 
     def submit(self, conversation: str, text: str, sender: str | None = None) -> None:
         """Queue a message for the conversation's agent session. Never blocks.
@@ -111,6 +120,7 @@ class AgentRouter:
             return
         if c.superseded.is_set():
             return  # a newer message replaced this one before it started
+        c.sender = sender
         c.turn = asyncio.create_task(self._backend.prompt(conversation, text),
                                      name=f"agent-turn-{conversation}")
         superseded = asyncio.create_task(c.superseded.wait())
@@ -126,6 +136,7 @@ class AgentRouter:
             superseded.cancel()
             if not c.turn.done():  # the worker itself was cancelled (stop())
                 c.turn.cancel()
+            c.sender = None
         if reply and await self._allowed(conversation, sender):
             try:
                 await self._send_reply(conversation, reply)

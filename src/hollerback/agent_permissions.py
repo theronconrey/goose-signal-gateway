@@ -123,6 +123,8 @@ class PermissionBroker:
             detail = detail[:DETAIL_LIMIT] + f" [... {hidden} more characters not shown]"
             cut = "\nOnly part of the input is shown. Allowing allows all of it."
         answer = f'Reply "yes {code}" to allow or "no {code}" to deny.'
+        if req.requested_by:
+            who = f"{who}, for {_one_line(req.requested_by, 60)}"
         text = (f"Agent request (conversation with {who}): use {tool}."
                 + (f"\nInput: {detail}" if detail else "") + cut + f"\n{answer}")
         if detect_structural_markdown(text) is not None:

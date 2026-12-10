@@ -193,7 +193,8 @@ class PairingConfig:
 @dataclass
 class LoggingConfig:
     level: str = "INFO"
-    file: Path = field(default_factory=lambda: _STATE / "gateway.log")
+    # also log `hollerback start` to this file (rotating, mode 0600); unset: journald/stderr only
+    file: Path | None = None
 
 
 @dataclass
@@ -312,7 +313,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         ),
         logging=LoggingConfig(
             level=lo.get("level", "INFO"),
-            file=_path(lo.get("file"), _STATE / "gateway.log"),
+            file=_path(lo.get("file"), None),
         ),
         mcp=McpConfig(
             enabled=mc.get("enabled", True),
@@ -405,7 +406,7 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
         },
         "logging": {
             "level": config.logging.level,
-            "file": str(config.logging.file),
+            "file": str(config.logging.file) if config.logging.file else None,
         },
         "mcp": {
             "enabled": config.mcp.enabled,

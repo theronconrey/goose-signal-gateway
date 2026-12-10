@@ -108,10 +108,12 @@ def start(ctx, account, detach, log_level):
         sys.exit(1)
 
     level = log_level or cfg.logging.level
-    logging.basicConfig(
-        level=getattr(logging, level),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    logging.basicConfig(level=getattr(logging, level), format=LOG_FORMAT)
+    if cfg.logging.file:
+        try:
+            add_file_logging(cfg.logging.file)
+        except OSError as e:
+            err_console.print(f"[yellow]Not logging to {cfg.logging.file}: {e}[/yellow]")
 
     try:
         gw = _build_gateway(cfg, acct)
@@ -146,6 +148,31 @@ async def _serve(gw) -> None:
         # a stop that already finished must not turn a late signal into os._exit
         for sig in sigs:
             loop.remove_signal_handler(sig)
+
+
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_FILE_MAX_BYTES = 5 * 1024 * 1024
+LOG_FILE_BACKUPS = 3
+
+
+def add_file_logging(path: Path) -> logging.Handler:
+    """Also send the root logger's records to `path`: rotating, created 0600
+    (logs carry phone numbers and message excerpts)."""
+    from logging.handlers import RotatingFileHandler
+
+    class PrivateRotatingFileHandler(RotatingFileHandler):
+        # every file it opens, including after a rollover, is created 0600
+        def _open(self):
+            fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            os.fchmod(fd, 0o600)
+            return os.fdopen(fd, self.mode.replace("w", "a"), encoding=self.encoding, errors=self.errors)
+
+    path = Path(path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = PrivateRotatingFileHandler(path, maxBytes=LOG_FILE_MAX_BYTES, backupCount=LOG_FILE_BACKUPS)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(handler)
+    return handler
 
 
 def _start_detached():

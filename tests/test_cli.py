@@ -283,3 +283,70 @@ def test_setup_prints_channel_config_quotes_key_path(tmp_path, monkeypatch):
     shown = subprocess.run(["bash", "-c", f"printf '%s' {header.split(' ', 1)[1]}"],
                            capture_output=True, text=True, check=True).stdout
     assert shown == "Authorization: Bearer sekrit"
+
+
+# ── G4.2: logging.file ───────────────────────────────────────────────────────
+
+import logging as _logging
+import os as _os
+import stat as _stat
+
+
+def test_logging_file_written(tmp_path):
+    from hollerback.cli import add_file_logging
+    path = tmp_path / "logs" / "gateway.log"
+    handler = add_file_logging(path)
+    try:
+        _logging.getLogger("hollerback.test").warning("hello from the gateway")
+        handler.flush()
+        assert "hello from the gateway" in path.read_text()
+        assert _stat.S_IMODE(_os.stat(path).st_mode) == 0o600
+    finally:
+        _logging.getLogger().removeHandler(handler)
+        handler.close()
+
+
+def test_logging_file_written_rotates_with_mode_0600(tmp_path, monkeypatch):
+    import hollerback.cli as cli_mod
+    monkeypatch.setattr(cli_mod, "LOG_FILE_MAX_BYTES", 200)
+    path = tmp_path / "gateway.log"
+    handler = cli_mod.add_file_logging(path)
+    try:
+        for i in range(20):
+            _logging.getLogger("hollerback.test").warning("line %d %s", i, "x" * 40)
+        handler.flush()
+        files = sorted(tmp_path.iterdir())
+        assert (tmp_path / "gateway.log.1") in files
+        assert {_stat.S_IMODE(_os.stat(f).st_mode) for f in files} == {0o600}  # incl. after rollover
+    finally:
+        _logging.getLogger().removeHandler(handler)
+        handler.close()
+
+
+def test_logging_file_default_off(tmp_path):
+    from hollerback.config import Config, load_config, save_config
+    assert Config().logging.file is None
+    path = tmp_path / "config.yaml"
+    save_config(Config(), path)
+    assert load_config(path).logging.file is None
+    path.write_text("logging:\n  file: ~/somewhere/gateway.log\n")
+    assert str(load_config(path).logging.file).endswith("somewhere/gateway.log")
+
+
+def test_logging_file_default_off_start_adds_no_handler(tmp_path, monkeypatch):
+    # with no logging.file, start never calls add_file_logging
+    import hollerback.cli as cli_mod
+    calls = []
+    monkeypatch.setattr(cli_mod, "add_file_logging", lambda p: calls.append(p))
+    monkeypatch.setattr(cli_mod, "_build_gateway", lambda cfg, acct: (_ for _ in ()).throw(ValueError("stop here")))
+    from hollerback.config import Config, save_config
+    cfg = Config()
+    cfg.daemon.account = "+10000000000"
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+    result = make_runner().invoke(cli, ["--config", str(cfg_path), "start"])
+    assert "stop here" in result.output and calls == []
+    cfg.logging.file = tmp_path / "gw.log"
+    save_config(cfg, cfg_path)
+    make_runner().invoke(cli, ["--config", str(cfg_path), "start"])
+    assert calls == [tmp_path / "gw.log"]

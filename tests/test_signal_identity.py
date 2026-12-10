@@ -104,6 +104,28 @@ async def test_own_aci_lookup_needs_one_identity_for_own_number():
         c._rpc = AsyncMock(return_value={"result": result})
         assert await c.fetch_own_aci() is None and c.own_aci is None
         await c.close()
+    # mixed with contacts (if signal-cli ignored the number filter): the own entry wins
+    c = SignalClient(ACCOUNT)
+    c._rpc = AsyncMock(return_value={"result": [
+        {"number": "+15550001111", "uuid": ACI_A},
+        {"number": ACCOUNT, "uuid": OWN_ACI.upper()},
+        {"number": None, "uuid": "22222222-2222-4222-8222-222222222222"}]})
+    assert await c.fetch_own_aci() == OWN_ACI
+    await c.close()
+
+
+async def test_own_aci_lookup_null_uuid_or_rpc_error(caplog):
+    import logging
+    from unittest.mock import AsyncMock
+    from hollerback.signal_client import SignalClient
+    for reply in ({"result": [{"number": ACCOUNT, "uuid": None}]},
+                  {"error": {"code": -32601, "message": "Method not implemented"}}):
+        c = SignalClient(ACCOUNT)
+        c._rpc = AsyncMock(return_value=reply)
+        with caplog.at_level(logging.WARNING, logger="hollerback.signal_client"):
+            assert await c.fetch_own_aci() is None and c.own_aci is None
+        await c.close()
+    assert any("Method not implemented" in r.getMessage() for r in caplog.records)
 
 
 async def test_own_aci_lookup_failure_warns_and_keeps_number_check(caplog):

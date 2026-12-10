@@ -206,7 +206,7 @@ class SignalClient:
                                                         "number": self._account},
                                      timeout=OWN_ACI_TIMEOUT)
             entries = result.get("result") if isinstance(result, dict) else None
-            uuids = {e.get("uuid") for e in entries or ()
+            uuids = {e["uuid"].lower() for e in entries or ()
                      if isinstance(e, dict) and e.get("number") == self._account
                      and isinstance(e.get("uuid"), str) and _ACI_SHAPE.fullmatch(e["uuid"])}
             if len(uuids) != 1:
@@ -215,7 +215,9 @@ class SignalClient:
             uuid = uuids.pop()
         except Exception as e:
             log.warning("Could not look up the gateway's own Signal ACI (%s); "
-                        "its own messages are recognised by number only", e)
+                        "its own messages are recognised by number only, and group "
+                        "@mentions and replies of it are not recognised (only "
+                        "access.group_prefix works)", e)
             return None
         self.own_aci = uuid
         return uuid

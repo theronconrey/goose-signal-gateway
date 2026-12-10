@@ -109,6 +109,14 @@ One process, two surfaces (Signal and MCP), one state; with an agent backend, a 
 | uv | any | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | An MCP client | any with streamable HTTP | Claude CLI, Claude Desktop, Cursor, Goose Desktop, ... |
 
+Optional, for the [Claude Code channel](#claude-code-channel) and [agent backends](#agent-backends) (tested versions):
+
+| Requirement | Tested | Used by |
+|-------------|--------|---------|
+| Claude Code | 2.1.326 | the channel; also the login claude-agent-acp uses |
+| claude-agent-acp | 0.89.1 | `agent.backend: acp-stdio` (npm package `@agentclientprotocol/claude-agent-acp`) |
+| Goose (Desktop or CLI) | 1.62.0 | `agent.backend: acp-goose` (`goose serve`) |
+
 ---
 
 ## Install

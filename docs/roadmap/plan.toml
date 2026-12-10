@@ -49,12 +49,12 @@ status = "done"
 [[milestone]]
 id = "M4"
 title = "Hardening: fixes from reviews, released as 0.3.1"
-status = "active"
+status = "done"
 
 [[milestone]]
 id = "M5"
 title = "Group messages: trusted Signal groups reach agents, released as 0.4.0"
-status = "planned"
+status = "active"
 
 [[milestone]]
 id = "M6"

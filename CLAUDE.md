@@ -61,8 +61,8 @@ The server uses the MCP streamable-HTTP transport. Every session requires a two-
 | `list_signal_contacts` | Trusted contacts (from `TrustPolicy`: config allowlist, pairing approvals, or recent inbound under `open`), each with `phone_number` (None if hidden), `aci`, `source`. These are the valid recipients for `send_signal_message` |
 | `get_messages` | Buffered inbound messages from currently trusted senders, each with `phone_number`, `aci`, `text`, `timestamp`; filter by `phone_number` (a number or an aci) or `since` (ms timestamp) |
 | `send_signal_message` | Send to a trusted contact (must appear in `list_signal_contacts`); `phone_number` takes a number or an aci, and the message goes to the ACI when known |
-| `list_signal_groups` | Trusted groups (`access.trusted_groups`, re-read live), with names from signal-cli `listGroups` |
-| `send_group_message` | Send to a trusted group (signal-cli `send` with `groupId`); same lint as DMs |
+| `list_signal_groups` | Groups agents may answer in: trusted groups (`access.trusted_groups`, re-read live) plus other groups with a message visible now, with names from signal-cli `listGroups` |
+| `send_group_message` | Send to one of those groups (signal-cli `send` with `groupId`); same lint as DMs |
 
 `get_messages` also returns group messages (`group_id`/`group_name` on every
 message, `None` for DMs; optional `group_id` filter), re-checking group and

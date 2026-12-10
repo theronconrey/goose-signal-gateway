@@ -123,7 +123,7 @@ async def test_channel_group_reply_untrusted_group_refused(served):
     gw, signal, base = served
     ch = Channel(trust=gw._trust, events_url=base + "/events", key=KEY, write=[].append)
     r = await reply(ch, "group:" + GID2, "hello")
-    assert r["isError"] is True and "not a trusted group" in r["content"][0]["text"]
+    assert r["isError"] is True and "may answer in" in r["content"][0]["text"]
     signal.send_group.assert_not_called()
 
 

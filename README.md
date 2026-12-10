@@ -489,7 +489,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 | `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `dm_policy`, live Signal stream status |
 | `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
 | `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`, by number or `aci` |
-| `get_messages(phone_number?, since?, group_id?)` | Buffered inbound messages from currently trusted senders, in direct messages and trusted groups; filter by number, `aci`, timestamp (ms) or group |
+| `get_messages(phone_number?, since?, group_id?)` | Buffered inbound messages from senders heard right now, in direct messages and groups; filter by number, `aci`, timestamp (ms) or group |
 | `list_signal_groups` | Trusted groups (see [Groups](#groups)), plus other groups with a visible message, each with `group_id` and `name` |
 | `send_group_message(group_id, message)` | Send to one of those groups |
 
@@ -563,7 +563,7 @@ With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goo
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
 - **The MCP server always needs a key.** The gateway refuses to start with MCP enabled and `mcp.agents` empty. `hollerback setup` always creates a `default` key.
 - **An agent backend acts on what trusted senders write.** Anyone you trust can ask the agent to do things in `agent.cwd` with your user's permissions, and can write text meant to mislead it (in a group, for example, a line claiming to be from someone else). Its tool use still needs the owner's yes on Signal, unless `agent.permission_mode: agent` hands that decision back to the agent.
-- **A trusted group is not a trusted audience.** Replies in a group are read by every member, including people you never approved. Only trusted contacts can drive the agent there, and only by addressing it.
+- **A group is not a trusted audience.** Replies in a group are read by every member, including people you never approved. Only you, your contacts and your guests can drive the agent there, and only by addressing it.
 - **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and only the owner's `yes`/`no` replies count as answers; from anyone else they arrive as ordinary messages.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **Logs hold phone numbers and message excerpts.** The journal does by default; a `logging.file` does too, and is created readable only by you.
@@ -576,9 +576,9 @@ With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goo
 
 - **Linux only** - the service commands use systemd user units.
 - **Push to Claude Code or an agent backend only** - the channel pushes messages into a running Claude Code session, and an agent backend answers them itself. Other MCP clients see a message only when they call `get_messages`.
-- **One agent backend at a time** - every trusted sender and trusted group talks to the same agent, each in their own session.
+- **One agent backend at a time** - every trusted sender and every group talks to the same agent, each in their own session.
 - **Buffer is not persisted** - a gateway restart empties it.
-- **Groups need addressing** - in a trusted group the gateway hears only messages that @mention it, reply to it or use the prefix; it can't follow the rest of the conversation.
+- **Groups need addressing** - in a group the gateway hears only messages that @mention it, reply to it or use the prefix; it can't follow the rest of the conversation.
 - **Text only** - no voice, video, reactions, attachments.
 - **signal-cli 0.14.2 quirks** - `editMessage` and `sendReadReceipt` missing from the HTTP daemon; hollerback sends read receipts with `sendReceipt` instead.
 

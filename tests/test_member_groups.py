@@ -182,3 +182,66 @@ async def test_guest_dm_reply_guest_who_is_also_contact_is_heard(tmp_path):
     assert [m["text"] for m in await g._buffer.get()] == ["hi"]
     g._signal.send.assert_not_called()
 
+
+
+# ── review fixes (G6.5 F1-F3, F5) ────────────────────────────────────────────
+
+async def test_guest_dm_reply_unreadable_guests_file_drops(tmp_path):
+    # F1: can't tell whether they're a guest: no pairing code, no reply
+    g, store = build(tmp_path)
+    (tmp_path / "guests.json").write_text("{not json")
+    await g._handle(dm(GUEST, "hi", 1))
+    g._signal.send.assert_not_called()
+    assert g._pairing.list_pending() == []
+
+
+async def test_guest_dm_reply_failed_send_retries(tmp_path):
+    # F2: a reply that couldn't be sent doesn't start the quiet period
+    g, _ = build(tmp_path)
+    g._signal.send.side_effect = [RuntimeError("down"), 1]
+    await g._handle(dm(GUEST, "hi", 1))
+    await g._handle(dm(GUEST, "hi again", 2))
+    assert g._signal.send.await_count == 2
+
+
+async def test_guest_dm_reply_rate_limit_is_per_guest(tmp_path):
+    g, store = build(tmp_path)
+    other = "ffffffff-0000-4000-8000-000000000006"
+    store.add(other, None, "read")
+    await g._handle(dm(GUEST, "hi", 1))
+    await g._handle(dm(other, "hi", 2))
+    assert [c.args[0] for c in g._signal.send.await_args_list] == [GUEST, other]
+
+
+async def test_member_opens_lookup_outside_intake_lock(tmp_path):
+    # F3: a slow member lookup must not hold up other messages
+    g, _ = build(tmp_path)
+    started, release = asyncio.Event(), asyncio.Event()
+    real = g._signal.list_groups
+
+    async def slow(*a, **k):
+        started.set()
+        await release.wait()
+        return await real(*a, **k)
+    g._signal.list_groups = slow
+    t = asyncio.create_task(g._handle(gmsg(CONTACT, "in a group", 1)))
+    await asyncio.wait_for(started.wait(), 5)
+    await asyncio.wait_for(g._handle(dm(CONTACT, "a dm meanwhile", 2)), 2)  # not blocked
+    release.set()
+    await t
+    assert sorted(m["text"] for m in await g._buffer.get()) == ["a dm meanwhile", "in a group"]
+
+
+async def test_member_recheck_open_policy_mcp_owner_only(tmp_path):
+    # F5: under open, MCP sees the owner's messages in a group the owner is in,
+    # not a stranger's, whatever role the buffer says
+    signal = signal_mock()
+    buf = MessageBuffer()
+    mcp = build_mcp_server(signal_account=ACCOUNT, trust=TrustPolicy("open"), signal_client=signal,
+                           message_buffer=buf, agents=[("t", "k" * 16)], host="127.0.0.1", port=7322,
+                           groups=TrustedGroups(None, []),
+                           guest_access=GuestAccess(GuestStore(tmp_path / "g.json"),
+                                                    GroupMembers(signal, ttl=0), OWNER))
+    await buf.append(OWNER, None, "mine", 1, group_id=GID, group_name="F", role="owner")
+    await buf.append(STRANGER, None, "forged", 2, group_id=GID, group_name="F", role="owner")
+    assert [(m["text"], m["role"]) for m in await call(mcp, "get_messages")] == [("mine", "owner")]

@@ -106,7 +106,7 @@ async def test_mcp_send_group_refuses_untrusted_and_unknown(tmp_path):
     mcp, signal = server(tmp_path)
     for gid in (GID2, "bm90LWEtZ3JvdXA="):
         [r] = await call(mcp, "send_group_message", {"group_id": gid, "message": "hi"})
-        assert r["success"] is False and "not a trusted group" in r["error"]
+        assert r["success"] is False and "may answer in" in r["error"]
     signal.send_group.assert_not_called()
 
 

@@ -355,7 +355,7 @@ async def test_guest_role_send_only_where_a_guest_spoke(tmp_path):
     await buf.append(GUEST, None, "hi", 1, group_id=GID, group_name="F", role="guest")
     assert {g["group_id"] for g in await call(mcp, "list_signal_groups")} == {GID}
     [r] = await call(mcp, "send_group_message", {"group_id": GID3, "message": "post this"})
-    assert r["success"] is False and "not a trusted group" in r["error"]
+    assert r["success"] is False and "may answer in" in r["error"]
     [r] = await call(mcp, "send_group_message", {"group_id": GID, "message": "answer"})
     assert r["success"] is True
     signal.send_group.assert_awaited_once_with(GID, "answer")

@@ -383,6 +383,8 @@ class Gateway:
             else:
                 await self._signal.send_read_receipt(aci, [msg.timestamp])
         except Exception as e:
+            if pairing_reply == GUEST_DM_MESSAGE:
+                self._guest_dm_replied.pop(aci.lower(), None)  # not sent: may try again
             log.warning("Could not send %s to %s: %s",
                         "a reply" if pairing_reply is not None else "read receipt", sender, e)
 
@@ -395,9 +397,15 @@ class Gateway:
             return None
         try:
             guest = await asyncio.to_thread(self._guests.get, aci)
+            unknown = guest is None and await asyncio.to_thread(lambda: self._guests.unreadable)
         except Exception as e:
             log.error("Guest lookup failed for %s: %s", sender, e)
-            return None
+            unknown = True
+        if unknown:
+            # can't tell whether they're a guest: drop silently rather than
+            # risk giving a guest a pairing code (fail closed)
+            log.warning("Can't read the guest list; dropping a DM from %s", sender)
+            return ""
         if guest is None:
             return None
         now = self._clock()
@@ -452,22 +460,28 @@ class Gateway:
 
     async def _handle_group(self, msg: IncomingMessage):
         """A group message is buffered only if it addresses the gateway and
-        its sender is heard there: trusted on their own in a trusted group
-        (docs/roadmap/decisions/groups.md), or a guest in a group the owner is
-        in (decisions/guests.md). Everything else is dropped silently: no
+        its sender is heard there (_group_role): the owner or a contact in a
+        trusted group or one the owner is in, or a guest in a group the owner
+        is in (decisions/groups.md, decisions/guests.md). Everything else is dropped silently: no
         reply, read receipt or pairing code."""
         from .groups import addressed_text
         aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
+        own_aci = self._signal.own_aci if self._signal is not None else None
+        try:
+            text = addressed_text(msg, own_aci, self._group_prefix)
+        except Exception as e:
+            log.error("Cannot read a group message, dropping it: %s", e)
+            return  # fail closed
+        if text is None:
+            log.debug("Dropping group message from %s: not addressed to the gateway", sender)
+            return
+        # decide once outside the intake lock: a slow signal-cli member lookup
+        # must not hold up every other message (the result is cached, so the
+        # check under the lock below is cheap)
+        if await self._group_role(msg.group_id, aci, number) is None:
+            log.debug("Dropping group message from %s: not heard in this group", sender)
+            return
         async with self._intake_lock:
-            own_aci = self._signal.own_aci if self._signal is not None else None
-            try:
-                text = addressed_text(msg, own_aci, self._group_prefix)
-            except Exception as e:
-                log.error("Cannot read a group message, dropping it: %s", e)
-                return  # fail closed
-            if text is None:
-                log.debug("Dropping group message from %s: not addressed to the gateway", sender)
-                return
             role = await self._group_role(msg.group_id, aci, number)
             if role is None:
                 log.debug("Dropping group message from %s: not heard in this group", sender)

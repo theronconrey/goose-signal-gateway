@@ -85,6 +85,15 @@ class GuestStore:
             self._refresh()
             return self._guests.get(aci.lower())
 
+    @property
+    def unreadable(self) -> bool:
+        """guests.json exists but can't be read or parsed right now (every
+        lookup then says "no guest"; callers that must not mistake a guest
+        for a stranger check this)."""
+        with self._mutex:
+            self._refresh()
+            return self._unreadable
+
     def list(self) -> list[Guest]:
         with self._mutex:
             self._refresh()

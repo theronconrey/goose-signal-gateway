@@ -504,7 +504,8 @@ def groups_list(ctx):
     for gid in sorted(trusted - {g["id"] for g in found}):
         table.add_row(gid, "(not a member)", "yes")
     console.print(table)
-    console.print("[dim]Only trusted contacts are heard in a trusted group, and only when they "
+    console.print("[dim]In groups you're in, and in trusted groups, only you and your contacts "
+                  "(and guests, in groups you're in) are heard, and only when they "
                   "@mention the gateway, reply to its message"
                   + (f" or start with {cfg.access.group_prefix!r}" if cfg.access.group_prefix else "")
                   + ".[/dim]")

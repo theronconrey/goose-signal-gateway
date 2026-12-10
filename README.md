@@ -212,26 +212,16 @@ hollerback start              # foreground, for debugging
 
 ---
 
-## Upgrading from 0.3.0 to 0.4.0
-
-0.4.0 adds [agent backends](#agent-backends): hollerback can hand trusted senders' messages to claude-agent-acp or Goose and send the replies itself. Nothing changes unless you turn one on.
-
-| What changed | What to do |
-|--------------|------------|
-| New config section `agent`. Its default, `backend: none`, keeps 0.3.0 behaviour. | Nothing, or see [Agent backends](#agent-backends) to turn one on. |
-| New dependency: the ACP Python SDK (`agent-client-protocol`). | Run `uv sync`. |
-| With an agent backend, the agent's tool use is asked of `access.owner` on Signal. | Set `access.owner` before turning a backend on; without it every tool request is refused. |
-
----
-
 ## Upgrading from 0.2.0 to 0.3.0
 
-0.3.0 adds the [Claude Code channel](#claude-code-channel). Existing MCP clients keep working.
+0.3.0 adds the [Claude Code channel](#claude-code-channel) and [agent backends](#agent-backends): hollerback can hand trusted senders' messages to claude-agent-acp or Goose and send the replies itself. Existing MCP clients keep working, and nothing answers on its own unless you turn an agent backend on.
 
 | What changed | What to do |
 |--------------|------------|
+| New config section `agent`. Its default, `backend: none`, keeps the 0.2.0 behaviour: nothing answers on its own. | Nothing, or see [Agent backends](#agent-backends) to turn one on. |
+| New dependency: the ACP Python SDK (`agent-client-protocol`). | Run `uv sync`. |
 | The gateway won't start with `mcp.enabled` and no `mcp.agents`; 0.2.0 ran the MCP server without authentication. | Add an agent key (`hollerback setup` creates one) or set `mcp.enabled: false`. |
-| New config key `access.owner` (optional): the Signal account ID allowed to answer the channel's permission requests. | Set it to use [phone approvals](#claude-code-channel). |
+| New config key `access.owner` (optional): the Signal account ID allowed to answer permission requests from the channel and from agent backends. | Set it to use [phone approvals](#claude-code-channel); with an agent backend and no owner, every tool request is refused. |
 | Ctrl-C and SIGTERM finish in-flight messages, and send the "stopping" notice when `home_conversation` is set, before exiting. | Nothing. |
 
 ---

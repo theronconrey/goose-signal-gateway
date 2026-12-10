@@ -23,6 +23,9 @@ unaffected and is already the part that serves Claude CLI. The plan:
 3. **M3:** rebuild the agent side as an ACP client that can drive
    `claude-agent-acp`, `goose serve`, Gemini CLI and other ACP agents.
 
+**Releases:** 0.2.0 shipped M1. M2 and M3 ship together as **0.3.0** (2026-12-09):
+the Claude Code channel and the ACP agent backends.
+
 ## What changed in Goose (v1.30.0 -> v1.62.0, 43 releases)
 
 | When | Change | Ref |

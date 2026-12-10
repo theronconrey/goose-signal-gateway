@@ -926,7 +926,7 @@ paths = ["src/hollerback", "tests"]
 id = "G4.3"
 milestone = "M4"
 title = "Ignore the gateway's own messages by ACI"
-outcome = "At start the gateway asks signal-cli for its own ACI (getUserStatus on its own number) and parse_envelope drops envelopes from that ACI as well as from its own number, so its own messages never reach the trust check, the buffer or an agent even when the number is hidden. If the lookup fails, the number check still applies and a warning is logged."
+outcome = "At start the gateway asks signal-cli for its own ACI (listIdentities on its own number; getUserStatus was used until edf7c02, but signal-cli 0.14.11 returns a UUID there that is not the account's ACI, so before that fix only the number check worked live) and parse_envelope drops envelopes from that ACI as well as from its own number, so its own messages never reach the trust check, the buffer or an agent even when the number is hidden. If the lookup fails, the number check still applies and a warning is logged."
 depends = ["G4.0"]
 paths = ["src/hollerback", "tests"]
 
@@ -937,7 +937,7 @@ paths = ["src/hollerback", "tests"]
 
   [[goal.check]]
   id = "lookup"
-  desc = "test *own_aci_lookup*: start fetches the ACI via getUserStatus; a failed lookup logs a warning and keeps the number check"
+  desc = "test *own_aci_lookup*: start fetches the ACI via listIdentities; a failed lookup logs a warning and keeps the number check"
   run = "uv run pytest -q -k own_aci_lookup"
 
   [[goal.check]]

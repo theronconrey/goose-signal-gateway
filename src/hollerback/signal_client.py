@@ -216,6 +216,14 @@ class SignalClient:
             raise RuntimeError(f"signal-cli send error: {result['error']}")
         return int(result.get("result", {}).get("timestamp", 0))
 
+    async def send_group(self, group_id: str, message: str) -> int:
+        """Send a text message to a Signal group. Returns the sent timestamp."""
+        result = await self._rpc(
+            "send", {"account": self._account, "groupId": group_id, "message": message})
+        if "error" in result:
+            raise RuntimeError(f"signal-cli send error: {result['error']}")
+        return int(result.get("result", {}).get("timestamp", 0))
+
     async def list_groups(self) -> list[dict]:
         """Groups this account is in: [{"id", "name", "is_member"}]."""
         result = await self._rpc("listGroups", {"account": self._account})

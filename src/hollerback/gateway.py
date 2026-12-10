@@ -240,6 +240,7 @@ class Gateway:
             host=self._mcp_host,
             port=self._mcp_port,
             style_prompt=self._mcp_style_prompt,
+            groups=self._groups,
         )
         config = uvicorn.Config(
             mcp.streamable_http_app(),

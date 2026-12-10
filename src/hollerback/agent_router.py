@@ -25,10 +25,12 @@ CANCEL_GRACE = 30.0  # seconds a cancelled turn gets to return before it is aban
 AGENT_ERROR_REPLY = "Sorry, the agent couldn't answer that. Try again in a moment."
 
 SendReply = Callable[[str, str], Awaitable[None]]
-IsAllowed = Callable[[str], Awaitable[bool]]
+# is_allowed(conversation, sender): a DM's sender is the conversation itself;
+# in a group conversation each message has its own sender
+IsAllowed = Callable[[str, str], Awaitable[bool]]
 
 
-async def _always(_: str) -> bool:
+async def _always(_: str, __: str) -> bool:
     return True
 
 
@@ -44,8 +46,9 @@ class _Conversation:
 class AgentRouter:
     def __init__(self, backend: AgentBackend, send_reply: SendReply, busy: str = "queue",
                  is_allowed: IsAllowed = _always):
-        """`is_allowed(conversation)` is asked before every turn and before every
-        reply, so a sender revoked meanwhile neither reaches the agent nor hears back."""
+        """`is_allowed(conversation, sender)` is asked before every turn and
+        before every reply, so a sender (or group) revoked meanwhile neither
+        reaches the agent nor hears back."""
         if busy not in BUSY_POLICIES:
             raise ValueError(f"agent.busy must be one of {', '.join(BUSY_POLICIES)}, got {busy!r}")
         self._backend = backend
@@ -58,8 +61,9 @@ class AgentRouter:
     async def start(self) -> None:
         await self._backend.start()
 
-    def submit(self, conversation: str, text: str) -> None:
-        """Queue a message for the conversation's agent session. Never blocks."""
+    def submit(self, conversation: str, text: str, sender: str | None = None) -> None:
+        """Queue a message for the conversation's agent session. Never blocks.
+        sender defaults to the conversation (a DM)."""
         if self._closed:
             return
         c = self._conversations.setdefault(conversation, _Conversation())
@@ -73,7 +77,7 @@ class AgentRouter:
         if c.queue.qsize() >= MAX_QUEUED:
             log.warning("Agent queue full for %s, dropping a message", conversation)
             return
-        c.queue.put_nowait(text)
+        c.queue.put_nowait((text, sender if sender is not None else conversation))
         if c.worker is None or c.worker.done():
             c.worker = asyncio.create_task(self._work(conversation, c),
                                            name=f"agent-turns-{conversation}")
@@ -83,21 +87,21 @@ class AgentRouter:
         try:
             while not self._closed:
                 try:
-                    text = c.queue.get_nowait()
+                    text, sender = c.queue.get_nowait()
                 except asyncio.QueueEmpty:
                     return
-                await self._one_turn(conversation, c, text)
+                await self._one_turn(conversation, c, text, sender)
         finally:
             # no await between the empty check and here, so submit() sees no
             # live worker and starts a new one for any later message
             if c.worker is me:
                 c.worker = None
 
-    async def _one_turn(self, conversation: str, c: _Conversation, text: str) -> None:
+    async def _one_turn(self, conversation: str, c: _Conversation, text: str, sender: str) -> None:
         c.superseded.clear()
         c.starting = True
         try:
-            allowed = await self._allowed(conversation)
+            allowed = await self._allowed(conversation, sender)
         finally:
             c.starting = False
         if self._closed:
@@ -122,7 +126,7 @@ class AgentRouter:
             superseded.cancel()
             if not c.turn.done():  # the worker itself was cancelled (stop())
                 c.turn.cancel()
-        if reply and await self._allowed(conversation):
+        if reply and await self._allowed(conversation, sender):
             try:
                 await self._send_reply(conversation, reply)
             except Exception as e:
@@ -151,9 +155,9 @@ class AgentRouter:
             turn.cancel()
             await asyncio.wait({turn})
 
-    async def _allowed(self, conversation: str) -> bool:
+    async def _allowed(self, conversation: str, sender: str) -> bool:
         try:
-            return await self._is_allowed(conversation)
+            return await self._is_allowed(conversation, sender)
         except Exception as e:
             log.error("Trust check failed for %s, treating as untrusted: %s", conversation, e)
             return False

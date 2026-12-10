@@ -61,6 +61,12 @@ The server uses the MCP streamable-HTTP transport. Every session requires a two-
 | `list_signal_contacts` | Trusted contacts (from `TrustPolicy`: config allowlist, pairing approvals, or recent inbound under `open`), each with `phone_number` (None if hidden), `aci`, `source`. These are the valid recipients for `send_signal_message` |
 | `get_messages` | Buffered inbound messages from currently trusted senders, each with `phone_number`, `aci`, `text`, `timestamp`; filter by `phone_number` (a number or an aci) or `since` (ms timestamp) |
 | `send_signal_message` | Send to a trusted contact (must appear in `list_signal_contacts`); `phone_number` takes a number or an aci, and the message goes to the ACI when known |
+| `list_signal_groups` | Trusted groups (`access.trusted_groups`, re-read live), with names from signal-cli `listGroups` |
+| `send_group_message` | Send to a trusted group (signal-cli `send` with `groupId`); same lint as DMs |
+
+`get_messages` also returns group messages (`group_id`/`group_name` on every
+message, `None` for DMs; optional `group_id` filter), re-checking group and
+sender trust at read time.
 
 Tool outputs match their declared TypedDict schemas in `mcp_server.py`; `send_signal_message` always returns both `success` and `error`.
 
@@ -122,6 +128,7 @@ owner-specific style guidance can be appended via `signal.style_prompt` in
 - `get_messages` MCP tool returns buffered messages. The buffer is not persisted.
 - With an agent backend, each trusted message is also submitted to `AgentRouter` (`agent_router.py`), one turn at a time per sender (ACI), with a trust re-check before each turn and each reply.
 - `approvals.py` is not used by the gateway at the moment.
+- Groups (M5, `groups.py`, `docs/roadmap/decisions/groups.md`): a group message is never a DM. `Gateway._handle_group` buffers it only if the group is in `access.trusted_groups` (`TrustedGroups`, re-read when config.yaml changes, fails closed), it addresses the gateway (`addressed_text`: @mention of the own ACI, a quote of its message, or `access.group_prefix`) and the sender is trusted on their own. Otherwise it is dropped silently (no pairing code, no receipt). Group entries live in their own buffer store per group. With an agent backend the conversation id is `group:<id>` (`GROUP_PREFIX`), `AgentRouter` re-checks `is_allowed(conversation, sender)` per message, replies go to `send_group`, permission prompts go to the owner's DM, and verdicts are only taken from DMs. The channel uses `chat_id` `group:<id>`. Never render signal-cli's mention `name`: it is the member's phone number.
 
 ## Environment
 

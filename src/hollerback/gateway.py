@@ -38,6 +38,16 @@ _STATE = Path.home() / ".local" / "state" / "hollerback"  # same default as conf
 DEFAULT_PAIRING_PATH = _STATE / "pairing.json"
 
 
+GROUP_PREFIX = "group:"  # agent conversation id of a Signal group: "group:<group id>"
+
+
+def group_prompt(who: str, text: str) -> str:
+    """What the agent sees for a group message: who said it, and that the
+    reply goes to the whole group."""
+    return (f"[Signal group message from {who}. Your reply is sent to the whole group, "
+            f"which may include people the gateway does not trust.]\n{text}")
+
+
 class Gateway:
     def __init__(
         self,
@@ -105,6 +115,7 @@ class Gateway:
                                    is_allowed=self._agent_sender_trusted) \
             if agent_backend is not None else None
         self._agent_numbers: dict[str, str | None] = {}  # aci -> number, for the trust re-check
+        self._group_names: dict[str, str | None] = {}  # group id -> last seen name, for prompts
         # the agent's tool-use requests go to the owner on Signal
         self._broker = None
         if agent_backend is not None:
@@ -381,28 +392,61 @@ class Gateway:
             log.info("Signal ← %s in group %s: %r", sender, msg.group_name or "(unnamed)", text[:80])
             await self._buffer.append(aci, number, text, msg.timestamp,
                                       group_id=msg.group_id, group_name=msg.group_name)
+            if self._router is not None:
+                # each group is its own agent conversation; under the intake
+                # lock, so turns queue in arrival order
+                self._agent_numbers[aci] = number
+                self._group_names[msg.group_id] = msg.group_name
+                self._router.submit(GROUP_PREFIX + msg.group_id,
+                                    group_prompt(self._who(aci, number), text), sender=aci)
         try:
             await self._signal.send_read_receipt(aci, [msg.timestamp])
         except Exception as e:
             log.warning("Could not send read receipt to %s: %s", sender, e)
 
-    async def _agent_sender_trusted(self, aci: str) -> bool:
-        # asked before each agent turn and each reply: the sender may have been
-        # revoked while messages were queued or the agent was working
+    async def _agent_sender_trusted(self, conversation: str, sender: str) -> bool:
+        # asked before each agent turn and each reply: the sender (and, in a
+        # group, the group) may have been revoked while messages were queued
+        # or the agent was working
+        if conversation.startswith(GROUP_PREFIX):
+            if self._groups is None:
+                return False
+            try:
+                group_ok = await asyncio.to_thread(
+                    self._groups.is_trusted, conversation[len(GROUP_PREFIX):])
+            except Exception as e:
+                log.error("Group trust check failed, treating as untrusted: %s", e)
+                return False
+            if not group_ok:
+                return False
         try:
-            return await asyncio.to_thread(self._trust.is_trusted, aci, self._agent_numbers.get(aci))
+            return await asyncio.to_thread(self._trust.is_trusted, sender, self._agent_numbers.get(sender))
         except (PairingFileError, OSError) as e:
-            log.error("Trust check failed for %s, treating as untrusted: %s", aci, e)
+            log.error("Trust check failed for %s, treating as untrusted: %s", sender, e)
             return False
 
-    async def _send_agent_reply(self, aci: str, text: str) -> None:
-        await self._signal.send(aci, text)
+    async def _send_agent_reply(self, conversation: str, text: str) -> None:
+        if conversation.startswith(GROUP_PREFIX):
+            await self._signal.send_group(conversation[len(GROUP_PREFIX):], text)
+        else:
+            await self._signal.send(conversation, text)
+
+    def _who(self, aci: str, number: str | None) -> str:
+        owner = self._broker._owner if self._broker is not None else None
+        if owner and aci.lower() == owner:
+            return "the gateway owner"
+        return number if number else f"a contact with a hidden number ({aci[:8]})"
 
     async def _send_to_owner(self, owner: str, text: str) -> None:
         await self._signal.send(owner, text)
 
     def _describe_sender(self, aci: str) -> str:
         """Who a conversation is with, for the owner's permission prompt."""
+        if aci.startswith(GROUP_PREFIX):
+            from .channel import _one_line
+            name = self._group_names.get(aci[len(GROUP_PREFIX):])
+            # the name is chosen by group members: shown flattened and capped
+            return f'the Signal group "{_one_line(name, 40)}"' if name else "a Signal group"
         owner = self._broker._owner if self._broker is not None else None
         if owner and aci.lower() == owner:
             return "you"

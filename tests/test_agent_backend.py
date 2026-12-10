@@ -442,7 +442,7 @@ async def test_backend_one_turn_per_conversation_cancel_during_trust_check():
     gate = asyncio.Event()
     checks = []
 
-    async def slow_trust(conv):
+    async def slow_trust(conv, sender):
         checks.append(conv)
         await gate.wait()
         return True

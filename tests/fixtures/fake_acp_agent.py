@@ -172,6 +172,8 @@ class FakeAgent:
             seen = entry["prompts"]
             entry["prompts"] = seen + 1
             _save_state(state)
+        if text.startswith("[Signal group message from ") and "\n" in text:
+            text = text.split("\n", 1)[1]  # a group turn: act on the message under the header
         if text == "history":
             await self._say(session_id, str(seen))
             return PromptResponse(stop_reason="end_turn")

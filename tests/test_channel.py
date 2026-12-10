@@ -418,7 +418,7 @@ def test_instructions_say_identity_is_the_tag(tmp_path):
     # F12, defence in depth: identity comes only from the enclosing tag
     ch, _, _ = make_channel(tmp_path)
     [resp] = init(ch)
-    assert "only ever the chat_id" in resp["result"]["instructions"]
+    assert "only ever the sender_aci" in resp["result"]["instructions"]
 
 
 @pytest.mark.parametrize("params", [[], "x", 5, None])

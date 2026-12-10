@@ -231,6 +231,21 @@ The file rotates at 5 MB (three old copies are kept), is readable only by you, a
 
 ---
 
+## Upgrading from 0.3.1 to 0.4.0
+
+0.4.0 adds [Signal groups](#groups). Nothing changes until you trust a group.
+
+| What changed | What to do |
+|--------------|------------|
+| A group message is no longer treated as a direct message from its sender. Unless the group is trusted it is dropped silently: no reply, read receipt or pairing code. | Nothing. To use a group, see [Groups](#groups). |
+| New config keys `access.trusted_groups` (a list of group ids) and `access.group_prefix` (optional). | Nothing, or `hollerback groups trust <id>`. |
+| New CLI: `hollerback groups list`, `groups trust <id>`, `groups untrust <id>`. | Nothing. |
+| New MCP tools `send_group_message` and `list_signal_groups`. `get_messages` returns `group_id` and `group_name` on every message (`null` for a direct message), and its `phone_number` filter also matches that person's group messages. | Clients that answer with `send_signal_message` should check `group_id` first, so a group request isn't answered by private message. |
+| The Claude Code channel pushes group messages with `chat_id` `group:<id>`; its `reply` tool sends those to the group. | Nothing. |
+| With an agent backend, each trusted group is its own agent conversation, and the reply goes to the group. Tool approvals still come to the owner's direct messages. | Nothing. |
+
+---
+
 ## Upgrading from 0.3.0 to 0.3.1
 
 A maintenance release: fixes found in review.
@@ -308,6 +323,33 @@ Pairing approvals are tied to the person's Signal account (ACI), not their phone
 Numbers in `access.allowed_users` are trusted straight from config and are not written to `pairing.json`, so removing a number from config removes its access. A running gateway picks up `pairing approve` / `revoke` immediately.
 
 **Upgrading from 0.1.x:** 0.1.x stored each approval as the sender's phone number, or as their ACI if they hid their number. ACI entries load as account approvals and need nothing. Number entries are tied to a Signal account the first time someone messages from that number, so until your contacts have messaged once, a number that changed hands in the meantime would pass its approval to the new holder. hollerback logs a warning when this happens, and `hollerback pairing list` shows approvals still waiting for that first message. Older versions also copied `access.allowed_users` into `pairing.json`. At startup hollerback removes approvals for numbers that are still in `allowed_users` (they stay trusted through config). Copies of numbers you already removed from config can't be told apart from real pairings, so run `hollerback pairing list` (or `hollerback doctor`) and `hollerback pairing revoke <number>` for any approval you don't expect, especially numbers you've since removed from config.
+
+---
+
+## Groups
+
+hollerback ignores Signal groups until you trust one. In a trusted group, a message counts only when **both** are true:
+
+- **The sender is trusted on their own**: paired, or in `access.allowed_users`. Anyone in a group can add people, so trusting a group never trusts its members.
+- **It addresses the gateway**: it @mentions the gateway's Signal account, replies to (quotes) one of the gateway's messages, or starts with `access.group_prefix` if you set one (for example `hb`; the prefix is removed from the text).
+
+Everything else in the group is dropped silently: no reply, read receipt or pairing code, and nothing reaches an MCP client, the Claude Code channel or an agent. The decisions behind this are in [`docs/roadmap/decisions/groups.md`](docs/roadmap/decisions/groups.md).
+
+```bash
+hollerback groups list            # the account's groups: id, name, trusted or not
+hollerback groups trust <id>      # trust a group the account is in
+hollerback groups untrust <id>    # stop trusting it
+```
+
+`trust` and `untrust` edit `access.trusted_groups` in `config.yaml`, and a running gateway applies them without a restart. `access.group_prefix` is read at start.
+
+Where group messages go:
+
+- **MCP clients:** `get_messages` returns them with `group_id` and `group_name`; answer with `send_group_message(group_id, message)`. `list_signal_groups` lists the trusted groups.
+- **Claude Code channel:** they arrive with `chat_id` `group:<id>` and a `group_name`; the `reply` tool sends to the whole group.
+- **Agent backends:** each trusted group is its own agent conversation (own session, own queue). The agent is told who wrote each message and that its reply goes to the whole group. If the agent asks to use a tool, the approval request goes to the owner's direct messages, never to the group, and a `yes <code>` sent in a group doesn't count.
+
+Everyone in the group reads the replies, including members the gateway doesn't trust. Mentions of other members reach the agent as `@someone`: signal-cli only gives their phone number, which they haven't shared with you. A group's name is chosen by its members, so it is shown as untrusted text.
 
 ---
 
@@ -426,15 +468,17 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 | `get_signal_identity` | Gateway Signal account, mode (`single`/`multi`), `dm_policy`, live Signal stream status |
 | `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
 | `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`, by number or `aci` |
-| `get_messages(phone_number?, since?)` | Buffered inbound messages from currently trusted senders; filter by number, `aci` or timestamp (ms) |
+| `get_messages(phone_number?, since?, group_id?)` | Buffered inbound messages from currently trusted senders, in direct messages and trusted groups; filter by number, `aci`, timestamp (ms) or group |
+| `list_signal_groups` | Trusted groups (see [Groups](#groups)), each with `group_id` and `name` |
+| `send_group_message(group_id, message)` | Send to a trusted group |
 
-**Fields:** contacts have `phone_number` (`null` if hidden), `aci` and `source`. Messages have `phone_number`, `aci`, `text` and `timestamp`. `send_signal_message` returns `success` and `error` (`null` on success). `get_signal_identity` reports `signal_connected`, `last_signal_event_ms`, `last_signal_error` and `buffered_messages`; `signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting), and `last_signal_error` says why.
+**Fields:** contacts have `phone_number` (`null` if hidden), `aci` and `source`. Messages have `phone_number`, `aci`, `text`, `timestamp`, `seq`, `group_id` and `group_name` (both `null` for a direct message). `send_signal_message` returns `success` and `error` (`null` on success). `get_signal_identity` reports `signal_connected`, `last_signal_event_ms`, `last_signal_error` and `buffered_messages`; `signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting), and `last_signal_error` says why.
 
 **Contact gating:** agents can only message contacts trusted under the current `access.dm_policy`: numbers in `access.allowed_users`, plus pairing approvals under `pairing`, plus anyone who messaged in the last 24 hours under `open`. The agent cannot cold-call arbitrary numbers, and approvals or revokes apply immediately. Write `allowed_users` entries in E.164 form (`"+15551234567"`).
 
 **Sent to the account, not the number:** when a contact's `aci` is known, `send_signal_message` sends to the ACI, so a reassigned number can't redirect the message. `allowed_users` entries that haven't paired have no `aci` and are sent to by number. If one number matches more than one paired account, the send is refused; retry with the `aci`.
 
-**Buffer:** `get_messages` reads from an in-memory ring (500 messages per sender, up to 1000 senders). Resets on gateway restart; not persisted.
+**Buffer:** `get_messages` reads from an in-memory ring (500 messages per sender, up to 1000 senders; group messages have their own ring per group). Resets on gateway restart; not persisted.
 
 ---
 
@@ -498,6 +542,7 @@ With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goo
 - **MCP auth uses per-agent Bearer keys.** Stored in `agent-keys/` (mode 0600), compared in constant time. Each key grants full Signal send/list/read; treat each like a password.
 - **The MCP server always needs a key.** The gateway refuses to start with MCP enabled and `mcp.agents` empty. `hollerback setup` always creates a `default` key.
 - **An agent backend acts on what trusted senders write.** Anyone you trust can ask the agent to do things in `agent.cwd` with your user's permissions. Its tool use still needs the owner's yes on Signal, unless `agent.permission_mode: agent` hands that decision back to the agent.
+- **A trusted group is not a trusted audience.** Replies in a group are read by every member, including people you never approved. Only trusted contacts can drive the agent there, and only by addressing it.
 - **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and only the owner's `yes`/`no` replies count as answers; from anyone else they arrive as ordinary messages.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
 - **Logs hold phone numbers and message excerpts.** The journal does by default; a `logging.file` does too, and is created readable only by you.
@@ -510,9 +555,9 @@ With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goo
 
 - **Linux only** - the service commands use systemd user units.
 - **Push to Claude Code or an agent backend only** - the channel pushes messages into a running Claude Code session, and an agent backend answers them itself. Other MCP clients see a message only when they call `get_messages`.
-- **One agent backend at a time** - every trusted sender talks to the same agent, each in their own session.
+- **One agent backend at a time** - every trusted sender and trusted group talks to the same agent, each in their own session.
 - **Buffer is not persisted** - a gateway restart empties it.
-- **No group handling** - a group message is treated as a direct message from its sender. Replies go to the sender, not the group, and under `pairing` an untrusted group member gets a pairing code by direct message.
+- **Groups need addressing** - in a trusted group the gateway hears only messages that @mention it, reply to it or use the prefix; it can't follow the rest of the conversation.
 - **Text only** - no voice, video, reactions, attachments.
 - **signal-cli 0.14.2 quirks** - `editMessage` and `sendReadReceipt` missing from the HTTP daemon; hollerback sends read receipts with `sendReceipt` instead.
 

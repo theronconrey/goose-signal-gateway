@@ -327,6 +327,11 @@ def build_mcp_server(
         "\n\nAdditional style guidance from this gateway owner:\n" + style_prompt
         if style_prompt else ""))
     async def send_group_message(group_id: str, message: str) -> SendResult:
+        return await _send_group(group_id, message)
+
+    async def _send_group(group_id: str, message: str) -> SendResult:
+        """The one group send path: send_group_message and POST /send with a
+        group_id (the channel's reply tool) both use it."""
         lint_error = detect_structural_markdown(message)
         if lint_error is not None:
             log.info("MCP send_group_message rejected: %s", lint_error)
@@ -408,8 +413,9 @@ def build_mcp_server(
 
     @mcp.custom_route("/send", methods=["POST"])
     async def send_route(request):
-        """POST {"phone_number": <number or aci>, "message": str} -> SendResult.
-        Same rules as send_signal_message; used by the channel's reply tool."""
+        """POST {"phone_number": <number or aci>, "message": str} or
+        {"group_id": str, "message": str} -> SendResult. Same rules as
+        send_signal_message / send_group_message; used by the channel's reply tool."""
         from starlette.responses import JSONResponse
         refused = await _refuse(request)
         if refused is not None:
@@ -418,10 +424,14 @@ def build_mcp_server(
             body = await request.json()
         except ValueError:
             return JSONResponse({"success": False, "error": "body must be JSON"}, status_code=400)
+        if (isinstance(body, dict) and isinstance(body.get("group_id"), str)
+                and isinstance(body.get("message"), str) and "phone_number" not in body):
+            return JSONResponse(await _send_group(body["group_id"], body["message"]))
         if (not isinstance(body, dict) or not isinstance(body.get("phone_number"), str)
-                or not isinstance(body.get("message"), str)):
-            return JSONResponse({"success": False, "error": "need string phone_number and message"},
-                                status_code=400)
+                or not isinstance(body.get("message"), str) or "group_id" in body):
+            return JSONResponse({"success": False, "error": (
+                "need string message and exactly one of phone_number or group_id")},
+                status_code=400)
         return JSONResponse(await _send(body["phone_number"], body["message"]))
 
     @mcp.custom_route("/events", methods=["GET"])
@@ -477,13 +487,18 @@ def build_mcp_server(
             after = newest  # live only
 
         async def trusted_filter():
-            """Snapshot of who is trusted now: one pairing-store read per batch."""
+            """Snapshot of who (and which groups) are trusted now: one
+            pairing-store and config read per batch."""
+            group_ids = await _trusted_group_ids()
+
+            def group_ok(m):
+                return "group_id" not in m or m["group_id"] in group_ids
             if trust.policy == "open":
-                return lambda m: "group_id" not in m  # group messages: channel support is G5.4
+                return group_ok
             contacts = await _recipients()
             acis = {c["aci"] for c in contacts if c["aci"]}
             config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
-            return lambda m: "group_id" not in m and (
+            return lambda m: group_ok(m) and (
                 m["aci"] in acis or m["phone_number"] in config_numbers)
 
         def event(m: dict) -> str:

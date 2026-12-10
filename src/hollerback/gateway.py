@@ -359,7 +359,11 @@ class Gateway:
                 log.debug("Dropping group message from %s: group not trusted", sender)
                 return
             own_aci = self._signal.own_aci if self._signal is not None else None
-            text = addressed_text(msg, own_aci, self._group_prefix)
+            try:
+                text = addressed_text(msg, own_aci, self._group_prefix)
+            except Exception as e:
+                log.error("Cannot read a group message, dropping it: %s", e)
+                return  # fail closed
             if text is None:
                 log.debug("Dropping group message from %s: not addressed to the gateway", sender)
                 return

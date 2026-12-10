@@ -51,9 +51,10 @@ class IncomingMessage:
     # (a reply), so the gateway can tell when a group message addresses it.
     mentions: tuple[str, ...] = ()
     quote_author: str | None = None
-    # every mention as (uuid, display name), in text order: the i-th U+FFFC
-    # placeholder in text is the i-th span
-    mention_spans: tuple[tuple[str | None, str | None], ...] = ()
+    # the uuid of every mention (None if signal-cli gave none), in text order:
+    # the i-th U+FFFC placeholder in text is the i-th span. signal-cli's
+    # mention "name" is a phone number, so it is deliberately not kept.
+    mention_spans: tuple[str | None, ...] = ()
 
     @property
     def sender(self) -> str:
@@ -133,7 +134,7 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
     def _s(v):
         return v if isinstance(v, str) and v else None
     mentions = tuple(m["uuid"] for m in mention_list if _s(m.get("uuid")))
-    spans = tuple((_s(m.get("uuid")), _s(m.get("name"))) for m in mention_list)
+    spans = tuple(_s(m.get("uuid")) for m in mention_list)
     quote = data.get("quote")
     quote_author = quote.get("authorUuid") if isinstance(quote, dict) else None
     return IncomingMessage(sender_aci=aci, sender_number=number, text=text,

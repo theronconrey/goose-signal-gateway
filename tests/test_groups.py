@@ -30,7 +30,7 @@ def gmsg(sender, text, gid=GID, ts=100, mentions=(), quote_author=None):
     return IncomingMessage(sender_aci=aci(sender), sender_number=sender, text=text, timestamp=ts,
                            group_id=gid, group_name="Test group", mentions=tuple(mentions),
                            quote_author=quote_author,
-                           mention_spans=tuple((u, None) for u in mentions))
+                           mention_spans=tuple(mentions))
 
 
 def mock_signal(own_aci=OWN_ACI):
@@ -306,22 +306,22 @@ def test_group_addressed_rule_prefix_boundaries():
     assert addressed_text(gmsg(TRUSTED, "hb, do it"), OWN_ACI, "hb") == "do it"
 
 
-def test_group_addressed_rule_other_mentions_kept_as_names():
+def test_group_addressed_rule_other_mentions_neutral():
     # F5: only the gateway's own mention is dropped
     m = IncomingMessage(sender_aci=aci(TRUSTED), sender_number=TRUSTED,
                         text="￼ ask ￼ about it", timestamp=1, group_id=GID,
                         mentions=(OWN_ACI, OTHER_ACI),
-                        mention_spans=((OWN_ACI, "bot"), (OTHER_ACI, "Alice")))
-    assert addressed_text(m, OWN_ACI, None) == "ask @Alice about it"
+                        mention_spans=(OWN_ACI, OTHER_ACI))
+    assert addressed_text(m, OWN_ACI, None) == "ask @someone about it"
 
 
 def test_group_envelope_parsed_mention_spans_in_text_order():
     from hollerback.signal_client import parse_envelope
     m = parse_envelope({"timestamp": 1, "sourceUuid": OTHER_ACI, "dataMessage": {
         "message": "￼ and ￼", "groupInfo": {"groupId": GID},
-        "mentions": [{"uuid": OWN_ACI, "name": "bot", "start": 6, "length": 1},
-                     {"name": "Bob", "start": 0, "length": 1}]}}, ACCOUNT)
-    assert m.mention_spans == ((None, "Bob"), (OWN_ACI, "bot"))
+        "mentions": [{"uuid": OWN_ACI, "name": "+15550002222", "start": 6, "length": 1},
+                     {"name": "+15550003333", "start": 0, "length": 1}]}}, ACCOUNT)
+    assert m.mention_spans == (None, OWN_ACI)
     assert m.mentions == (OWN_ACI,)
 
 
@@ -335,3 +335,26 @@ async def test_group_member_rule_group_entries_separate_from_dms():
     await buf.append("aci-2", None, "group only", 9999, group_id=GID, group_name="G")
     assert "dm" in [m["text"] for m in await buf.get()]
     assert [a for a, _ in await buf.senders()] == ["aci-1"]
+
+
+def test_group_addressed_rule_other_mentions_never_show_numbers():
+    # N2: signal-cli's mention "name" is the member's phone number
+    from hollerback.signal_client import parse_envelope
+    m = parse_envelope({"timestamp": 1, "sourceUuid": OTHER_ACI, "dataMessage": {
+        "message": "\ufffc ask \ufffc", "groupInfo": {"groupId": GID},
+        "mentions": [{"uuid": OWN_ACI, "name": "+15550002222", "start": 0, "length": 1},
+                     {"uuid": "00000000-0000-4000-8000-0000000000cc", "name": "+15550003333",
+                      "start": 6, "length": 1}]}}, ACCOUNT)
+    out = addressed_text(m, OWN_ACI, None)
+    assert out == "ask @someone" and "+1555" not in out
+
+
+async def test_group_addressed_rule_short_messages_with_long_prefix(tmp_path):
+    # N1: messages shorter than the prefix must not raise
+    for text in ("", "h"):
+        assert addressed_text(gmsg(TRUSTED, text), OWN_ACI, "hello") is None
+    assert addressed_text(gmsg(TRUSTED, "\ufffc hi", mentions=[OWN_ACI]), OWN_ACI, "hello") == "hi"
+    assert addressed_text(gmsg(TRUSTED, "ok", quote_author=OWN_ACI), OWN_ACI, "hello") == "ok"
+    gw = build(tmp_path, prefix="hello")
+    await gw._handle(gmsg(TRUSTED, "\ufffc hi", mentions=[OWN_ACI]))
+    assert await texts(gw) == ["hi"]

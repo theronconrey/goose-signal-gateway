@@ -97,8 +97,8 @@ def addressed_text(msg: IncomingMessage, own_aci: str | None, prefix: str | None
             return c.isalnum() or c == "_"
         # a word-like prefix ("hb") must end at a word boundary, so "hbx" or
         # "hb_x" don't match; a symbol prefix ("!") may run into the text ("!help")
-        boundary_ok = not word(prefix[-1]) or len(body) == n or not word(body[n])
-        if body[:n].lower() == prefix.lower() and boundary_ok:
+        if body[:n].lower() == prefix.lower() and (
+                not word(prefix[-1]) or len(body) == n or not word(body[n])):
             text = body[n:].lstrip(" \t:,-")
             hit = True
     if not hit:
@@ -107,20 +107,20 @@ def addressed_text(msg: IncomingMessage, own_aci: str | None, prefix: str | None
 
 
 def _render_mentions(text: str, spans: tuple, own_aci: str | None) -> str:
-    """Replace each mention placeholder, in order, with @name; drop the
-    gateway's own mention. Placeholders without a matching mention become
-    '@someone'."""
+    """Drop the gateway's own mention placeholder; every other mention becomes
+    '@someone'. Never a name: signal-cli's mention "name" is the member's
+    phone number (or ACI), and other members never agreed to share it."""
     own = own_aci.lower() if own_aci else None
     out, k = [], 0
     for ch in text:
         if ch != MENTION_PLACEHOLDER:
             out.append(ch)
             continue
-        uuid, name = spans[k] if k < len(spans) else (None, None)
+        uuid = spans[k] if k < len(spans) else None
         k += 1
         if own and uuid and uuid.lower() == own:
             continue
-        out.append("@" + (name or "someone"))
+        out.append("@someone")
     return "".join(out)
 
 

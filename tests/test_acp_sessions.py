@@ -375,3 +375,20 @@ def test_sessions_prune_other_keys_store_level(tmp_path):
     assert store.prune("keep", lambda k: k.startswith(("keep", "mine"))) == 1
     assert store.get("keep", "c") and store.get("theirs", "c") and store.get("mine-old", "c") is None
     assert store.prune("keep", lambda k: k.startswith("mine")) == 0  # nothing left to drop
+
+
+async def test_acp_session_resume_after_orphan_crash(env):
+    # G6.3 re-review: an agent that exits mid-turn (while a child keeps its
+    # pipes open, so the exit is seen before the connection error) must not
+    # have its session retired as "abandoned": the next turn resumes it
+    from hollerback.backends.acp_stdio import AgentExited
+    b = env.backend()
+    await b.start()
+    try:
+        sid = await turn(b, "aci-1", "session")
+        with pytest.raises(AgentExited):
+            await turn(b, "aci-1", "orphan")
+        assert not b._abandoned
+        assert await turn(b, "aci-1", "session") == sid
+    finally:
+        await b.close()

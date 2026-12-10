@@ -300,10 +300,12 @@ class AcpStdioBackend:
             died.cancel()
             if not turn.done():
                 turn.cancel()
-                # abandoned while the agent may still be working on it: start
-                # this conversation on a fresh session next time, so a late
-                # request from this prompt can never be taken for the next
-                # turn's (and its sender's)
+            if not turn.done() and not exited.is_set():
+                # abandoned while a live agent may still be working on it:
+                # start this conversation on a fresh session next time, so a
+                # late request from this prompt can never be taken for the
+                # next turn's (and its sender's). Not after a crash: a dead
+                # process sends nothing more, and its session is resumed.
                 self._sessions.pop(conversation, None)
                 self._conversation_of.pop(sid, None)
                 self._abandoned.add(sid)

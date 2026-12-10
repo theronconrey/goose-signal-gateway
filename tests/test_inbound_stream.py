@@ -378,3 +378,17 @@ async def test_non_ascii_last_event_id_resets_not_500(served):
                 pass
     raw = "".join(out)
     assert "event: reset" in raw and _ids_and_texts(raw)[1] == ["kept"]
+
+
+# ── G5.3 review F1: group messages stay off /events until the channel handles them (G5.4)
+
+async def test_inbound_stream_hides_group_messages(served):
+    gw, url = served
+    gid = "Z3JvdXAtaWQtZm9yLXRlc3RzLW9ubHktMDAwMDAwMDA="
+    await gw._buffer.append(ACI_OK, None, "group before", 1, group_id=gid, group_name="G")
+    await gw._buffer.append(ACI_OK, None, "dm before", 2)
+    reader = asyncio.create_task(collect_raw_headers(url, KEY, 1.2, query="?after=0"))
+    await asyncio.sleep(0.3)
+    await gw._buffer.append(ACI_OK, None, "group live", 3, group_id=gid, group_name="G")
+    await gw._buffer.append(ACI_OK, None, "dm live", 4)
+    assert _ids_and_texts(await reader)[1] == ["dm before", "dm live"]

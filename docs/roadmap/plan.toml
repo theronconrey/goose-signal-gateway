@@ -37,7 +37,7 @@ status = "done"
 [[milestone]]
 id = "M2"
 title = "Claude Code channel: push Signal into a running session"
-status = "active"
+status = "done"
 
 [[milestone]]
 id = "M3"

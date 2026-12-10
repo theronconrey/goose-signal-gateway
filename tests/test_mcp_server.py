@@ -287,7 +287,7 @@ async def test_identity_live_signal_client_updates_status_from_sse():
 
     body = (
         "event:receive\n"
-        'data:{"envelope":{"sourceUuid":"aci-1","sourceNumber":"+1111","timestamp":5,'
+        'data:{"envelope":{"sourceUuid":"11111111-1111-4111-8111-111111111111","sourceNumber":"+1111","timestamp":5,'
         '"dataMessage":{"message":"hi"}}}\n\n'
     )
     transport = httpx.MockTransport(lambda req: httpx.Response(200, text=body))
@@ -313,7 +313,7 @@ async def test_identity_live_status_on_error_and_stop():
     assert client.status.last_error == "signal-cli returned HTTP 503"  # no URL or host
 
     body = "event:receive\n" + "".join(
-        f'data:{{"envelope":{{"sourceUuid":"a","timestamp":{i},"dataMessage":{{"message":"m"}}}}}}\n\n'
+        f'data:{{"envelope":{{"sourceUuid":"11111111-1111-4111-8111-111111111111","timestamp":{i},"dataMessage":{{"message":"m"}}}}}}\n\n'
         for i in range(3))
     client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=body)))
     gen = client.subscribe()
@@ -343,7 +343,7 @@ async def test_identity_live_error_text_hides_host_and_close_is_immediate():
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
             for i in range(100):
-                yield (f'event:receive\ndata:{{"envelope":{{"sourceUuid":"a","timestamp":{i},'
+                yield (f'event:receive\ndata:{{"envelope":{{"sourceUuid":"11111111-1111-4111-8111-111111111111","timestamp":{i},'
                        f'"dataMessage":{{"message":"m"}}}}}}\n\n').encode()
 
         async def aclose(self):

@@ -358,3 +358,17 @@ async def test_group_addressed_rule_short_messages_with_long_prefix(tmp_path):
     gw = build(tmp_path, prefix="hello")
     await gw._handle(gmsg(TRUSTED, "\ufffc hi", mentions=[OWN_ACI]))
     assert await texts(gw) == ["hi"]
+
+
+def test_groups_cli_trust_warns_under_open_policy(tmp_path, monkeypatch):
+    # M5 review F1
+    path = write_config(tmp_path, [])
+    raw = yaml.safe_load(path.read_text()); raw["access"]["dm_policy"] = "open"
+    path.write_text(yaml.dump(raw))
+    monkeypatch.setattr("hollerback.cli._signal_groups", lambda cfg: FOUND)
+    r = CliRunner().invoke(cli, ["--config", str(path), "groups", "trust", GID2])
+    assert r.exit_code == 0 and "dm_policy is open" in r.output
+    (tmp_path / "pairing").mkdir()
+    path2 = write_config(tmp_path / "pairing", [])  # default dm_policy: pairing
+    r = CliRunner().invoke(cli, ["--config", str(path2), "groups", "trust", GID2])
+    assert r.exit_code == 0 and "dm_policy is open" not in r.output

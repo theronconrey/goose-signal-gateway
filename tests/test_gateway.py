@@ -530,3 +530,18 @@ async def test_group_not_handled_as_dm(tmp_path):
     # the same sender's DM is still handled
     await drive(gw, signal, [msg("+1111", "hello dm", ts=99)])
     assert [m["text"] for m in await gw._buffer.get()] == ["hello dm"]
+
+
+async def test_start_warns_open_policy_with_trusted_groups(tmp_path, caplog):
+    # M5 review F1: under open, every member of a trusted group is heard
+    import logging
+    from hollerback.gateway import OPEN_GROUPS_WARNING
+    from hollerback.groups import TrustedGroups
+    for groups, policy, warned in ((["g1"], "open", True), ([], "open", False), (["g1"], "pairing", False)):
+        caplog.clear()
+        gw = build_gateway(tmp_path, dm_policy=policy, trusted_groups=TrustedGroups(None, groups))
+        gw._run_loop = AsyncMock()
+        with caplog.at_level(logging.WARNING, logger="hollerback.gateway"):
+            await gw.start()
+        assert any(OPEN_GROUPS_WARNING in r.getMessage() for r in caplog.records) is warned
+        await gw.stop()

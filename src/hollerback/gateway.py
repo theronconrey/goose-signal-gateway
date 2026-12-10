@@ -38,7 +38,10 @@ _STATE = Path.home() / ".local" / "state" / "hollerback"  # same default as conf
 DEFAULT_PAIRING_PATH = _STATE / "pairing.json"
 
 
-GROUP_PREFIX = "group:"  # agent conversation id of a Signal group: "group:<group id>"
+GROUP_PREFIX = "group:"
+
+OPEN_GROUPS_WARNING = ("dm_policy is open and groups are trusted: under open everyone counts as "
+                       "trusted, so ANY member of a trusted group who addresses the gateway is heard")  # agent conversation id of a Signal group: "group:<group id>"
 
 
 def group_prompt(who: str, text: str) -> str:
@@ -148,6 +151,13 @@ class Gateway:
                      f" ({', '.join(n or a for a, n in approved)})" if approved else "")
         else:
             log.info("dm_policy=%s", self._trust.policy)
+        if self._trust.policy == "open" and self._groups is not None:
+            try:
+                n = len(await asyncio.to_thread(self._groups.ids))
+            except Exception:
+                n = 0
+            if n:
+                log.warning(OPEN_GROUPS_WARNING)
 
         if self._mcp_enabled:
             self._mcp_task = asyncio.create_task(self._run_mcp(self._mcp_agents))
@@ -434,10 +444,13 @@ class Gateway:
             await self._signal.send(conversation, text)
 
     def _who(self, aci: str, number: str | None) -> str:
+        """The sender's label in a group prompt. Never their phone number: the
+        agent's reply goes to the whole group, and members may have hidden
+        their number from it."""
         owner = self._broker._owner if self._broker is not None else None
         if owner and aci.lower() == owner:
             return "the gateway owner"
-        return number if number else f"a contact with a hidden number ({aci[:8]})"
+        return f"a trusted member ({aci[:8]})"
 
     async def _send_to_owner(self, owner: str, text: str) -> None:
         await self._signal.send(owner, text)

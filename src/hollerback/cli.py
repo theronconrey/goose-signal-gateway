@@ -525,6 +525,9 @@ def groups_trust(ctx, group_id):
     edit_trusted_groups(config_path, add=group_id)
     console.print(f"[green]✓[/green] Trusted {found[group_id]['name'] or group_id}. "
                   "A running gateway picks this up on the next group message.")
+    if cfg.access.dm_policy == "open":
+        err_console.print("[yellow]Warning:[/yellow] access.dm_policy is open, so everyone counts "
+                          "as trusted: any member of this group who addresses the gateway is heard.")
 
 
 @groups.command("untrust")

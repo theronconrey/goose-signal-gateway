@@ -248,3 +248,17 @@ def test_agent_group_untrusted_before_reply_reload_is_atomic(tmp_path, monkeypat
     release.set()
     a.join(5); b.join(5)
     assert results == {"A": False, "B": False}
+
+
+async def test_agent_group_prompt_never_names_the_number(tmp_path):
+    # M5 review F2: the reply goes to the whole group, so the prompt must not
+    # hand the agent a sender's phone number it might repeat there
+    fake = FakeBackend()
+    g = build(tmp_path, fake)
+    m = gmsg(FRIEND, "hello", 1)
+    m = IncomingMessage(**{**m.__dict__, "sender_number": "+15550001111"})
+    await g._handle(m)
+    await until(lambda: len(fake.finished) == 1)
+    [(_, text)] = fake.prompts
+    assert "+15550001111" not in text and "a trusted member (bbbbbbbb)" in text
+    await g._router.stop()

@@ -130,8 +130,9 @@ def _render_mentions(text: str, spans: tuple, own_aci: str | None) -> str:
 
 
 def edit_trusted_groups(config_path: Path, add: str | None = None, remove: str | None = None) -> list[str]:
-    """Add or remove one id in access.trusted_groups, touching nothing else in
-    config.yaml. Written atomically, mode 0600. Returns the new list."""
+    """Add or remove one id in access.trusted_groups; every other value in
+    config.yaml is kept. The file is rewritten (atomically, mode 0600), so
+    comments and key order are not kept. Returns the new list."""
     with open(config_path) as f:
         raw = yaml.safe_load(f) or {}
     access = raw.setdefault("access", {})

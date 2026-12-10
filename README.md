@@ -330,7 +330,7 @@ Numbers in `access.allowed_users` are trusted straight from config and are not w
 
 hollerback ignores Signal groups until you trust one. In a trusted group, a message counts only when **both** are true:
 
-- **The sender is trusted on their own**: paired, or in `access.allowed_users`. Anyone in a group can add people, so trusting a group never trusts its members.
+- **The sender is trusted on their own**: paired, or in `access.allowed_users`. Anyone in a group can add people, so trusting a group never trusts its members. Under `dm_policy: open` everyone counts as trusted, so any member of a trusted group who addresses the gateway is heard; the gateway and `groups trust` warn about this.
 - **It addresses the gateway**: it @mentions the gateway's Signal account, replies to (quotes) one of the gateway's messages, or starts with `access.group_prefix` if you set one (for example `hb`; the prefix is removed from the text).
 
 Everything else in the group is dropped silently: no reply, read receipt or pairing code, and nothing reaches an MCP client, the Claude Code channel or an agent. The decisions behind this are in [`docs/roadmap/decisions/groups.md`](docs/roadmap/decisions/groups.md).
@@ -341,7 +341,7 @@ hollerback groups trust <id>      # trust a group the account is in
 hollerback groups untrust <id>    # stop trusting it
 ```
 
-`trust` and `untrust` edit `access.trusted_groups` in `config.yaml`, and a running gateway applies them without a restart. `access.group_prefix` is read at start.
+`trust` and `untrust` edit `access.trusted_groups` in `config.yaml`, and a running gateway applies them without a restart. They rewrite the file: values are kept, but comments and key order are not. `access.group_prefix` is read at start.
 
 Where group messages go:
 

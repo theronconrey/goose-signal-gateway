@@ -944,7 +944,7 @@ paths = ["src/hollerback", "tests"]
 id = "G4.4"
 milestone = "M4"
 title = "gate.py PII scan: no false positive on code point ranges"
-outcome = "find_pii no longer flags text like U+2066-2069 as a phone number (no letter or + directly before the match), and still catches real E.164 and US numbers, UUIDs and ACI prefixes."
+outcome = "find_pii no longer flags text like U+2066-2069 as a phone number (no U or u directly before the +), and still catches real E.164 and US numbers, including ones written right after a letter or digit, UUIDs and ACI prefixes."
 depends = ["G4.0"]
 paths = ["scripts/gate.py", "tests/test_gate.py"]
 

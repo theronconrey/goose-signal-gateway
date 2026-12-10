@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 
 
 RPC_TIMEOUT = httpx.Timeout(25.0)  # below the channel's 30s reply timeout
+OWN_ACI_TIMEOUT = 5.0  # seconds for the own-ACI lookup; retried on each stream (re)connect
 
 
 def signal_cli_url(host: str, port: int, path: str) -> str:
@@ -126,7 +127,7 @@ class SignalClient:
         self._rpc_id += 1
         return self._rpc_id
 
-    async def _rpc(self, method: str, params: dict) -> dict:
+    async def _rpc(self, method: str, params: dict, timeout: float | None = None) -> dict:
         payload = {
             "jsonrpc": "2.0",
             "id": self._next_id(),
@@ -139,7 +140,7 @@ class SignalClient:
             headers={"Content-Type": "application/json"},
             # bounded, unlike the event stream: callers (the channel's reply,
             # 30s) must hear back before they give up and maybe retry
-            timeout=RPC_TIMEOUT,
+            timeout=RPC_TIMEOUT if timeout is None else timeout,
         )
         resp.raise_for_status()
         return resp.json()
@@ -150,7 +151,8 @@ class SignalClient:
         On failure, logs a warning and returns None; the number check remains."""
         try:
             result = await self._rpc("getUserStatus", {"account": self._account,
-                                                       "recipient": [self._account]})
+                                                       "recipient": [self._account]},
+                                     timeout=OWN_ACI_TIMEOUT)
             entries = result.get("result") if isinstance(result, dict) else None
             uuid = entries[0].get("uuid") if entries and isinstance(entries[0], dict) else None
             if not uuid:
@@ -213,6 +215,9 @@ class SignalClient:
             raise
 
     async def _subscribe(self) -> AsyncIterator[IncomingMessage]:
+        if self.own_aci is None:
+            # signal-cli may not have been up when the gateway started
+            await self.fetch_own_aci()
         async with self._client.stream("GET", self._events_url) as resp:
             resp.raise_for_status()
             self.status.mark_connected()

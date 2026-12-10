@@ -5,7 +5,8 @@ Signal SSE stream → trust check → message buffer, exposed to agents through
 the MCP server (get_messages / send_signal_message) and the Claude Code
 channel's /events stream. With an agent backend configured (agent.backend),
 each trusted message is also handed to an ACP agent through AgentRouter, and
-the gateway sends the agent's reply; without one it never replies on its own.
+the gateway sends the agent's reply. Without one it never answers a message
+itself; it only sends pairing codes, read receipts and start/stop notices.
 """
 
 import asyncio
@@ -124,7 +125,7 @@ class Gateway:
         if not is_loopback_host(self._signal_cli_host):
             log.warning(SIGNAL_CLI_REMOTE_WARNING)
         self._signal = SignalClient(self._signal_account, host=self._signal_cli_host, port=self._signal_cli_port)
-        await self._signal.fetch_own_aci()  # never raises; logs if signal-cli can't say
+        await self._signal.fetch_own_aci()  # never raises; retried on each stream (re)connect
         if self._pairing is not None:
             approved = self._pairing.list_approved()
             log.info("dm_policy=pairing: %d config allowlisted, %d approved via pairing%s",

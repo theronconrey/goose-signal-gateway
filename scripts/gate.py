@@ -56,9 +56,9 @@ class GateError(Exception):
 # identifiers: phone numbers (7+ digits, optional +, separators allowed) or
 # Signal ACIs/UUIDs (also partial 8-hex prefixes followed by "-").
 _PII_PATTERNS = (
-    # +E.164, any separators; not after a letter or digit (U+2066-2069 is a
-    # Unicode code point range, not a phone number)
-    re.compile(r"(?<![A-Za-z0-9])\+\d[\d\s().-]{5,}\d"),
+    # +E.164, any separators; not right after U/u (U+2066-2069 is a Unicode
+    # code point range, not a phone number)
+    re.compile(r"(?<![Uu])\+\d[\d\s().-]{5,}\d"),
     re.compile(r"\(\d{3}\)\s*\d{3}[-.\s]\d{4}"),             # (212) 555-0123
     re.compile(r"\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b"),            # 212-555-0123, 212 555 0123
     re.compile(r"(?<![\d-])\b1?\d{10}\b(?![\d-])"),           # bare 10/11-digit numbers

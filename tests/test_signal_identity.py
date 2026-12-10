@@ -86,7 +86,8 @@ async def test_own_aci_lookup():
     c._rpc = AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "result": [
         {"recipient": ACCOUNT, "number": ACCOUNT, "uuid": OWN_ACI, "isRegistered": True}]})
     assert await c.fetch_own_aci() == OWN_ACI and c.own_aci == OWN_ACI
-    c._rpc.assert_awaited_once_with("getUserStatus", {"account": ACCOUNT, "recipient": [ACCOUNT]})
+    c._rpc.assert_awaited_once()
+    assert c._rpc.await_args.args == ("getUserStatus", {"account": ACCOUNT, "recipient": [ACCOUNT]})
     await c.close()
 
 
@@ -129,3 +130,39 @@ async def test_own_aci_lookup_at_gateway_start(tmp_path, monkeypatch):
     stop.set()
     await asyncio.wait_for(run, 5)
     client.fetch_own_aci.assert_awaited_once()
+
+
+
+async def test_own_aci_lookup_retried_on_reconnect():
+    # G4.3 review F1: a lookup that failed at start is tried again when the
+    # event stream (re)connects, until it succeeds
+    from unittest.mock import AsyncMock, MagicMock
+    from hollerback.signal_client import SignalClient
+    c = SignalClient(ACCOUNT)
+    calls = []
+
+    async def lookup():
+        calls.append(1)
+        if len(calls) >= 2:
+            c.own_aci = OWN_ACI
+        return c.own_aci
+    c.fetch_own_aci = lookup
+    c._client.stream = MagicMock(side_effect=ConnectionError("signal-cli not up"))
+    for _ in range(3):
+        try:
+            async for _m in c._subscribe():
+                pass
+        except ConnectionError:
+            pass
+    assert len(calls) == 2  # retried once more, then known: no further lookups
+    await c.close()
+
+
+async def test_own_aci_lookup_uses_short_timeout():
+    from unittest.mock import AsyncMock
+    from hollerback.signal_client import OWN_ACI_TIMEOUT, SignalClient
+    c = SignalClient(ACCOUNT)
+    c._rpc = AsyncMock(return_value={"result": [{"uuid": OWN_ACI}]})
+    await c.fetch_own_aci()
+    assert c._rpc.await_args.kwargs["timeout"] == OWN_ACI_TIMEOUT <= 5
+    await c.close()

@@ -424,6 +424,8 @@ def test_pii_codepoint_range_not_flagged(text):
 @_pytest.mark.parametrize("text", [
     "+15551234567", "call +1 (555) 123-4567", "tel:+15551234567", "number: +44 20 7946 0958",
     "(555) 123-4567", "5551234567", "aaaaaaaa-0000-4000-8000-000000000001", "3df0db8c...",
+    # G4.4 review F1: international numbers right after a letter or digit
+    "id+4930901820", "acct+442079460958", "a+44 20 7946 0958", "7+15551234567", "x+33 1 09 75 83 51",
 ])
 def test_pii_codepoint_range_real_numbers_still_caught(text):
     assert gate.find_pii(text) != []

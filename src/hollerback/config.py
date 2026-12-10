@@ -313,7 +313,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         ),
         logging=LoggingConfig(
             level=lo.get("level", "INFO"),
-            file=_path(lo.get("file"), None),
+            file=_log_file(lo.get("file")),
         ),
         mcp=McpConfig(
             enabled=mc.get("enabled", True),
@@ -327,6 +327,24 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
         agent=_agent(ag),
         home_conversation=raw.get("home_conversation"),
     )
+
+
+# Earlier `hollerback setup` runs saved this path although nothing wrote to
+# it. Honouring it now would start logging phone numbers and message text on
+# upgrade without being asked, so it is treated as unset.
+_OLD_DEFAULT_LOG = _STATE / "gateway.log"
+
+
+def _log_file(value) -> Path | None:
+    if not value:
+        return None
+    path = Path(os.path.expanduser(str(value)))
+    if path == _OLD_DEFAULT_LOG:
+        logging.getLogger(__name__).info(
+            "Ignoring logging.file %s: it is the path earlier setups wrote by default. "
+            "To log to a file, set logging.file to another path.", path)
+        return None
+    return path
 
 
 def _agent(ag: dict) -> AgentConfig:

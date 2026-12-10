@@ -350,3 +350,17 @@ def test_logging_file_default_off_start_adds_no_handler(tmp_path, monkeypatch):
     save_config(cfg, cfg_path)
     make_runner().invoke(cli, ["--config", str(cfg_path), "start"])
     assert calls == [tmp_path / "gw.log"]
+
+
+
+def test_logging_file_default_off_old_setup_path(tmp_path, caplog):
+    # G4.2 review F1: the path earlier setups saved by default is not honoured
+    import logging as _lg
+    from hollerback.config import load_config
+    path = tmp_path / "config.yaml"
+    path.write_text("logging:\n  file: ~/.local/state/hollerback/gateway.log\n  level: INFO\n")
+    with caplog.at_level(_lg.INFO, logger="hollerback.config"):
+        assert load_config(path).logging.file is None
+    assert "earlier setups wrote by default" in caplog.text
+    path.write_text("logging:\n  file: ~/.local/state/hollerback/hollerback.log\n")
+    assert load_config(path).logging.file is not None  # any other path is honoured

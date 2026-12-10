@@ -127,7 +127,7 @@ cd hollerback
 uv sync
 ```
 
-Or install from PyPI (currently 0.1.0, the goosed-era release):
+Or install the latest release from PyPI:
 
 ```bash
 uv tool install hollerback

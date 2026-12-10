@@ -23,6 +23,8 @@ updated = "2026-12-08"  # M2 rolled at the M1 exit gate
 context = "docs/roadmap/README.md"
 
 # ============================================================== milestones
+# Releases: 0.2.0 = M1. 0.3.0 = M2 + M3, shipped together (2026-12-09);
+# G2.GATE's "0.3.0 built" was the M2 half of that release.
 
 [[milestone]]
 id = "M0"
@@ -816,7 +818,8 @@ paths = ["README.md", "src/hollerback/cli.py", "tests"]
 id = "G3.GATE"
 milestone = "M3"
 title = "M3 exit gate"
-outcome = "All M3 goals closed, a full regression sweep passes at one commit, live evidence against claude-agent-acp and goose serve, 0.4.0 built, the next milestone rolled."
+outcome = "All M3 goals closed, a full regression sweep passes at one commit, live evidence against claude-agent-acp and goose serve, the combined M2 + M3 release (0.3.0) built, the next milestone rolled."
+notes = "Built and live-checked on 2026-12-09 as 0.4.0; the owner then named the combined M2 + M3 release 0.3.0, so the receipts up to the M3 close say 0.4.0."
 depends = ["G3.0", "G3.1", "G3.2", "G3.3", "G3.4", "G3.5", "G3.6"]
 paths = ["src", "tests", "pyproject.toml"]
 
@@ -833,7 +836,7 @@ paths = ["src", "tests", "pyproject.toml"]
   [[goal.check]]
   id = "version"
   desc = "version bumped"
-  run = "grep -q '^version = \"0.4.0\"' pyproject.toml"
+  run = "grep -q '^version = \"0.3.0\"' pyproject.toml"
 
   [[goal.check]]
   id = "build"
@@ -843,7 +846,7 @@ paths = ["src", "tests", "pyproject.toml"]
   [[goal.check]]
   id = "live"
   kind = "manual"
-  desc = "end to end on the 0.4.0 build: claude-agent-acp and goose serve each answer a Signal message, with one approval and one denial"
+  desc = "end to end on the release build: claude-agent-acp and goose serve each answer a Signal message, with one approval and one denial"
 
 # ============================================================== M4 (parked)
 

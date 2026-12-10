@@ -13,6 +13,8 @@ The prompt text picks the behaviour:
   "mode"       reply with the session's current mode
   "switch"     switch its own mode to auto (current_mode_update), wait, reply the mode
   "long"       ask permission for a Bash command padded past what a prompt shows
+  "ask-twice"  ask permission twice for the same tool call, reply with both answers
+  "ask-late"   reply, then ask permission after the turn has ended
 Sessions start in mode "auto" (FAKE_ACP_MODES=none: no modes reported)
   anything     reply "echo: <text>" in two chunks
   "history"    reply with how many earlier prompts this session has seen
@@ -216,6 +218,27 @@ class FakeAgent:
                 options=[PermissionOption(option_id="opt-allow", name="Allow", kind="allow_once"),
                          PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once")])
             _log("answer", session=session_id, picked=getattr(resp.outcome, "option_id", None) or resp.outcome.outcome)
+            return PromptResponse(stop_reason="end_turn")
+        if text in ("ask-twice", "ask-late"):
+            async def ask():
+                resp = await self.conn.request_permission(
+                    session_id=session_id,
+                    tool_call=ToolCallUpdate(tool_call_id="same-call", title="Write /tmp/y.txt",
+                                             raw_input={"file_path": "/tmp/y.txt"}),
+                    options=[PermissionOption(option_id="opt-allow", name="Allow", kind="allow_once"),
+                             PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once")])
+                picked = getattr(resp.outcome, "option_id", None) or resp.outcome.outcome
+                _log("answer", session=session_id, picked=picked)
+                return picked
+            if text == "ask-late":
+                async def later():
+                    await asyncio.sleep(0.3)
+                    await ask()
+                asyncio.get_running_loop().create_task(later())
+                await self._say(session_id, "done early")
+                return PromptResponse(stop_reason="end_turn")
+            first, second = await ask(), await ask()
+            await self._say(session_id, f"{first} {second}")
             return PromptResponse(stop_reason="end_turn")
         if text == "mode":
             await self._say(session_id, self.modes.get(session_id, "none"))

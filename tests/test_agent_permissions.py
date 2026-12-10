@@ -122,6 +122,7 @@ async def test_acp_permission_maps_options_without_allow_once():
     from acp.schema import PermissionOption
     b = AcpStdioBackend(["unused"])
     b._conversation_of["s"] = "c"
+    b._collecting["s"] = []  # a turn is running
     b.set_permission_callback(AsyncMock(return_value=True))
     resp = await b._answer_permission("s", MagicMock(title="X", raw_input=None, kind="edit"),
                                       [PermissionOption(option_id="a", name="Always", kind="allow_always")])
@@ -182,6 +183,7 @@ async def test_acp_permission_timeout_and_cancel_verdict_racing_cancel():
     b = AcpStdioBackend(["unused"])
     b._conversation_of["s"] = "c"
     b._sessions["c"] = "s"
+    b._collecting["s"] = []  # a turn is running
     gate = asyncio.Event()
 
     async def owner_says_yes(req):
@@ -335,3 +337,23 @@ def test_acp_permission_broker_skips_recently_closed_codes(monkeypatch):
     picks = iter("aaaaa" + "bbbbb")
     monkeypatch.setattr(ap.secrets, "choice", lambda alphabet: next(picks))
     assert broker._new_code() == "bbbbb"
+
+
+# ── repeat and out-of-turn requests (G3.4 live run with goose serve) ─────────
+
+async def test_acp_permission_repeat_request_asks_owner_once(gw, agent_log):
+    # goose serve with the claude-acp provider asked twice about one tool call
+    await say(gw, OWNER, "ask-twice", 1)
+    await until(lambda: sends(gw, OWNER))
+    await say(gw, OWNER, f"yes {code_of(sends(gw, OWNER)[0])}", 2)
+    await until(lambda: "opt-allow opt-allow" in sends(gw, OWNER))
+    prompts = [t for t in sends(gw, OWNER) if t.startswith("Agent request")]
+    assert len(prompts) == 1  # the second request reused the owner's answer
+
+
+async def test_acp_permission_out_of_turn_request_not_asked(gw, agent_log):
+    await say(gw, OWNER, "ask-late", 1)
+    await until(lambda: "done early" in sends(gw, OWNER))
+    await until(lambda: agent_log("answer"))
+    assert agent_log("answer")[0]["picked"] == "cancelled"
+    assert not any(t.startswith("Agent request") for t in sends(gw, OWNER))

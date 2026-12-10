@@ -129,6 +129,7 @@ async def test_acp_stdio_permission_denied_without_callback(backend):
     from acp.schema import PermissionOption
     opts = [PermissionOption(option_id="a", name="Allow", kind="allow_once"),
             PermissionOption(option_id="r", name="Reject", kind="reject_once")]
+    backend._collecting["session-1"] = []  # a turn is running
     resp = await backend._answer_permission("session-1", MagicMock(title="Write"), opts)
     assert resp.outcome.outcome == "selected" and resp.outcome.option_id == "r"
 

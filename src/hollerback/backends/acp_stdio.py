@@ -118,6 +118,10 @@ class AcpStdioBackend:
         self._cancel_before_start: set[str] = set()  # cancelled while its session was opening
         self._asking: dict[str, set[asyncio.Task]] = {}  # session id -> open permission asks
         self._cancel_requested: set[str] = set()  # sessions whose running turn was cancelled
+        # the owner's answers in the running turn, by tool call id: an agent that
+        # asks twice about the same call (goose serve with claude-acp does) is
+        # answered the same way without asking the owner again
+        self._decided: dict[str, dict[str, bool]] = {}
         self._mode_fixes: set[asyncio.Task] = set()
         self._stack: contextlib.AsyncExitStack | None = None
         self._conn = None
@@ -253,6 +257,7 @@ class AcpStdioBackend:
             return None
         chunks: list[str] = []
         self._collecting[sid] = chunks
+        self._decided[sid] = {}
         self._cancel_requested.discard(sid)  # a new turn
         turn = asyncio.ensure_future(conn.prompt(
             session_id=sid, prompt=[TextContentBlock(type="text", text=text)]))
@@ -271,6 +276,7 @@ class AcpStdioBackend:
             if not turn.done():
                 turn.cancel()
             self._collecting.pop(sid, None)
+            self._decided.pop(sid, None)
         if resp.stop_reason == "cancelled":
             return None
         reply = flatten_markdown("".join(chunks))
@@ -447,7 +453,21 @@ class AcpStdioBackend:
         cancelled = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         allowed = False
         conversation = self._conversation_of.get(session_id)
-        if self._ask_permission is not None and conversation is not None:
+        tool = _tool_name(tool_call)
+        call_id = getattr(tool_call, "tool_call_id", None)
+        running = session_id in self._collecting
+        log.info("Agent permission request: %s (session %s, call %s, %s)", tool, session_id, call_id,
+                 "turn running" if running else "no turn running")
+        if not running:
+            # ACP permission requests belong to a prompt turn; one after the turn
+            # ended (or before it began) is not put to the owner
+            return cancelled
+        decided = self._decided.get(session_id, {})
+        if call_id is not None and call_id in decided:
+            allowed = decided[call_id]
+            log.info("Repeat request for call %s: reusing the owner's answer (%s)",
+                     call_id, "allow" if allowed else "deny")
+        elif self._ask_permission is not None and conversation is not None:
             ask = asyncio.ensure_future(self._ask_permission(PermissionRequest(
                 conversation=conversation, tool=_tool_name(tool_call),
                 description=_tool_detail(tool_call))))
@@ -463,6 +483,8 @@ class AcpStdioBackend:
                 allowed = False
             finally:
                 self._asking.get(session_id, set()).discard(ask)
+            if call_id is not None and session_id in self._decided:
+                self._decided[session_id][call_id] = bool(allowed)
         if session_id in self._cancel_requested:
             return cancelled  # the turn was cancelled while the owner was answering
         # by kind, never by position; never an "always" option

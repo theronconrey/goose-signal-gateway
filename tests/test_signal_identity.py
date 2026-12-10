@@ -84,11 +84,26 @@ async def test_own_aci_lookup():
     from hollerback.signal_client import SignalClient
     c = SignalClient(ACCOUNT)
     c._rpc = AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "result": [
-        {"recipient": ACCOUNT, "number": ACCOUNT, "uuid": OWN_ACI, "isRegistered": True}]})
+        {"number": ACCOUNT, "uuid": OWN_ACI, "trustLevel": "TRUSTED_VERIFIED"}]})
     assert await c.fetch_own_aci() == OWN_ACI and c.own_aci == OWN_ACI
     c._rpc.assert_awaited_once()
-    assert c._rpc.await_args.args == ("getUserStatus", {"account": ACCOUNT, "recipient": [ACCOUNT]})
+    # listIdentities, not getUserStatus: signal-cli 0.14.11's getUserStatus on
+    # the account's own number returns a UUID that is not its ACI, so real
+    # @mentions of the gateway never matched (found in the G5.4 live check)
+    assert c._rpc.await_args.args == ("listIdentities", {"account": ACCOUNT, "number": ACCOUNT})
     await c.close()
+
+
+async def test_own_aci_lookup_needs_one_identity_for_own_number():
+    from unittest.mock import AsyncMock
+    from hollerback.signal_client import SignalClient
+    for result in ([{"number": "+15550001111", "uuid": OWN_ACI}],  # someone else's
+                   [{"number": ACCOUNT, "uuid": "not-a-uuid"}],
+                   [{"number": ACCOUNT, "uuid": OWN_ACI}, {"number": ACCOUNT, "uuid": ACI_A}]):
+        c = SignalClient(ACCOUNT)
+        c._rpc = AsyncMock(return_value={"result": result})
+        assert await c.fetch_own_aci() is None and c.own_aci is None
+        await c.close()
 
 
 async def test_own_aci_lookup_failure_warns_and_keeps_number_check(caplog):
@@ -162,7 +177,7 @@ async def test_own_aci_lookup_uses_short_timeout():
     from unittest.mock import AsyncMock
     from hollerback.signal_client import OWN_ACI_TIMEOUT, SignalClient
     c = SignalClient(ACCOUNT)
-    c._rpc = AsyncMock(return_value={"result": [{"uuid": OWN_ACI}]})
+    c._rpc = AsyncMock(return_value={"result": [{"number": ACCOUNT, "uuid": OWN_ACI}]})
     await c.fetch_own_aci()
     assert c._rpc.await_args.kwargs["timeout"] == OWN_ACI_TIMEOUT <= 5
     await c.close()

@@ -192,17 +192,27 @@ class SignalClient:
         return resp.json()
 
     async def fetch_own_aci(self) -> str | None:
-        """Ask signal-cli for this account's own ACI (getUserStatus on its own
-        number), so its own messages are recognised even without a number.
-        On failure, logs a warning and returns None; the number check remains."""
+        """Ask signal-cli for this account's own ACI, so its own messages are
+        recognised even without a number and @mentions of the gateway in a
+        group can be told apart. On failure, logs a warning and returns None;
+        the number check remains.
+
+        Uses listIdentities on the account's own number: its entry carries the
+        account's ACI. Not getUserStatus: for the account's own number that
+        returns a different UUID (seen with signal-cli 0.14.11), which no
+        mention of the gateway ever matches."""
         try:
-            result = await self._rpc("getUserStatus", {"account": self._account,
-                                                       "recipient": [self._account]},
+            result = await self._rpc("listIdentities", {"account": self._account,
+                                                        "number": self._account},
                                      timeout=OWN_ACI_TIMEOUT)
             entries = result.get("result") if isinstance(result, dict) else None
-            uuid = entries[0].get("uuid") if entries and isinstance(entries[0], dict) else None
-            if not uuid:
-                raise ValueError(result.get("error") or "no uuid in the reply")
+            uuids = {e.get("uuid") for e in entries or ()
+                     if isinstance(e, dict) and e.get("number") == self._account
+                     and isinstance(e.get("uuid"), str) and _ACI_SHAPE.fullmatch(e["uuid"])}
+            if len(uuids) != 1:
+                raise ValueError(result.get("error") if isinstance(result, dict) and result.get("error")
+                                 else f"{len(uuids)} matching identities in the reply")
+            uuid = uuids.pop()
         except Exception as e:
             log.warning("Could not look up the gateway's own Signal ACI (%s); "
                         "its own messages are recognised by number only", e)

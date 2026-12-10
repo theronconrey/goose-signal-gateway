@@ -87,6 +87,26 @@ def _dm_policy(value) -> str:
     return value
 
 
+def _trusted_groups(value) -> list[str]:
+    """access.trusted_groups: a list of non-empty group id strings."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"access.trusted_groups must be a list of group ids, got {type(value).__name__}")
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"access.trusted_groups entry {item!r} is not a group id string")
+    return [item.strip() for item in value]
+
+
+def _group_prefix(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"access.group_prefix must be a non-empty string, got {value!r}")
+    return value.strip()
+
+
 def parse_allowed_users(value) -> list[str]:
     """Public alias used by `hollerback setup` to validate typed input."""
     return _allowed_users(value)
@@ -181,6 +201,13 @@ class AccessConfig:
     # the owner's Signal account (ACI): the only sender whose "yes <id>" /
     # "no <id>" answers Claude Code permission prompts (hollerback channel)
     owner: str | None = None
+    # Signal group ids (base64, as `hollerback groups list` shows them) whose
+    # messages are heard; only trusted senders, and only when they address the
+    # gateway (docs/roadmap/decisions/groups.md)
+    trusted_groups: list[str] = field(default_factory=list)
+    # a group message starting with this also addresses the gateway; None: only
+    # an @mention of the gateway or a reply to its message does
+    group_prefix: str | None = None
 
 
 @dataclass
@@ -305,6 +332,8 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
             dm_policy=_dm_policy(ac.get("dm_policy")),
             allowed_users=_allowed_users(ac.get("allowed_users")),
             owner=_owner(ac.get("owner")),
+            trusted_groups=_trusted_groups(ac.get("trusted_groups")),
+            group_prefix=_group_prefix(ac.get("group_prefix")),
         ),
         pairing=PairingConfig(
             storage=_path(p.get("storage"), _STATE / "pairing.json"),
@@ -416,6 +445,8 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "dm_policy": config.access.dm_policy,
             "allowed_users": config.access.allowed_users,
             "owner": config.access.owner,
+            "trusted_groups": config.access.trusted_groups,
+            "group_prefix": config.access.group_prefix,
         },
         "pairing": {
             "storage": str(config.pairing.storage),

@@ -205,6 +205,18 @@ class SignalClient:
             raise RuntimeError(f"signal-cli send error: {result['error']}")
         return int(result.get("result", {}).get("timestamp", 0))
 
+    async def list_groups(self) -> list[dict]:
+        """Groups this account is in: [{"id", "name", "is_member"}]."""
+        result = await self._rpc("listGroups", {"account": self._account})
+        if "error" in result:
+            raise RuntimeError(f"signal-cli listGroups error: {result['error']}")
+        groups = []
+        for g in result.get("result") or []:
+            if isinstance(g, dict) and isinstance(g.get("id"), str) and g["id"]:
+                groups.append({"id": g["id"], "name": g.get("name") or None,
+                               "is_member": bool(g.get("isMember", True))})
+        return groups
+
     async def send_read_receipt(self, recipient: str, timestamps: list[int]) -> None:
         """Send a read receipt, causing the sender to see filled double ticks."""
         result = await self._rpc(

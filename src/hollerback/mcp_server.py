@@ -230,6 +230,7 @@ def build_mcp_server(
         Returns list of {"phone_number": str | None, "aci": str, "text": str, "timestamp": int}.
         """
         msgs = await message_buffer.get(phone_number=phone_number, since=since)
+        msgs = [m for m in msgs if "group_id" not in m]  # group messages: not exposed yet (G5.3)
         if trust.policy == "open":
             return msgs
         contacts = await _recipients()
@@ -381,11 +382,12 @@ def build_mcp_server(
         async def trusted_filter():
             """Snapshot of who is trusted now: one pairing-store read per batch."""
             if trust.policy == "open":
-                return lambda m: True
+                return lambda m: "group_id" not in m  # group messages: not exposed yet (G5.3)
             contacts = await _recipients()
             acis = {c["aci"] for c in contacts if c["aci"]}
             config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
-            return lambda m: m["aci"] in acis or m["phone_number"] in config_numbers
+            return lambda m: "group_id" not in m and (
+                m["aci"] in acis or m["phone_number"] in config_numbers)
 
         def event(m: dict) -> str:
             return f"id: {epoch}-{m['seq']}\nevent: message\ndata: {json.dumps(m)}\n\n"

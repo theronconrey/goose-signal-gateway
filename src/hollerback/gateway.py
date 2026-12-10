@@ -59,6 +59,8 @@ class Gateway:
         agent_busy: str = "queue",
         owner: str | None = None,
         permission_timeout: float = 300.0,
+        trusted_groups=None,  # groups.TrustedGroups; None: every group message is dropped
+        group_prefix: str | None = None,
     ):
         if mcp_enabled and not mcp_agents:
             raise ValueError(
@@ -67,6 +69,8 @@ class Gateway:
                 "one) or set mcp.enabled to false.")
         self._signal_account = signal_account
         self._home_conversation = home_conversation
+        self._groups = trusted_groups
+        self._group_prefix = group_prefix
 
         pairing_store: PairingStore | None = None
         if dm_policy == "pairing":
@@ -273,10 +277,10 @@ class Gateway:
         aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
         text = msg.text.strip()
 
-        # A group message is never a DM from its sender: no pairing code, no
-        # read receipt, no buffer. Trusted groups arrive in G5.2.
+        # A group message is never a DM from its sender: it never gets a
+        # pairing code, and is only heard under the group rules.
         if msg.group_id is not None:
-            log.debug("Dropping group message from %s: groups are not trusted", sender)
+            await self._handle_group(msg)
             return
 
         # Intake (trust, dedup, pairing, buffer) runs one message at a time in
@@ -334,6 +338,48 @@ class Gateway:
             log.warning("Could not send %s to %s: %s",
                         "pairing code" if pairing_reply is not None else "read receipt", sender, e)
 
+
+    async def _handle_group(self, msg: IncomingMessage):
+        """A group message is buffered only if the group is trusted, it
+        addresses the gateway and its sender is trusted on their own
+        (docs/roadmap/decisions/groups.md). Everything else is dropped
+        silently: no reply, read receipt or pairing code."""
+        from .groups import addressed_text
+        aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
+        if self._groups is None:
+            log.debug("Dropping group message from %s: no trusted groups", sender)
+            return
+        async with self._intake_lock:
+            try:
+                group_ok = await asyncio.to_thread(self._groups.is_trusted, msg.group_id)
+            except Exception as e:
+                log.error("Group trust check failed, dropping message: %s", e)
+                return  # fail closed
+            if not group_ok:
+                log.debug("Dropping group message from %s: group not trusted", sender)
+                return
+            own_aci = self._signal.own_aci if self._signal is not None else None
+            text = addressed_text(msg, own_aci, self._group_prefix)
+            if text is None:
+                log.debug("Dropping group message from %s: not addressed to the gateway", sender)
+                return
+            try:
+                trusted = await asyncio.to_thread(self._trust.is_trusted, aci, number)
+            except (PairingFileError, OSError) as e:
+                log.error("Trust check failed for %s, dropping message: %s", sender, e)
+                return  # fail closed
+            if not trusted:
+                log.debug("Dropping group message from %s: sender not trusted", sender)
+                return
+            if await self._dedup.seen(msg.timestamp, text, aci):
+                return
+            log.info("Signal ← %s in group %s: %r", sender, msg.group_name or "(unnamed)", text[:80])
+            await self._buffer.append(aci, number, text, msg.timestamp,
+                                      group_id=msg.group_id, group_name=msg.group_name)
+        try:
+            await self._signal.send_read_receipt(aci, [msg.timestamp])
+        except Exception as e:
+            log.warning("Could not send read receipt to %s: %s", sender, e)
 
     async def _agent_sender_trusted(self, aci: str) -> bool:
         # asked before each agent turn and each reply: the sender may have been

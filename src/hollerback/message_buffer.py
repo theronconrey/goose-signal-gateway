@@ -48,7 +48,8 @@ class MessageBuffer:
     def subscriber_count(self) -> int:
         return len(self._subscribers)
 
-    async def append(self, aci: str, number: str | None, text: str, timestamp: int) -> None:
+    async def append(self, aci: str, number: str | None, text: str, timestamp: int,
+                     group_id: str | None = None, group_name: str | None = None) -> None:
         async with self._lock:
             if aci not in self._store:
                 if len(self._store) >= self._max_senders:
@@ -59,6 +60,9 @@ class MessageBuffer:
             self._seq += 1
             entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp,
                      "seq": self._seq}
+            if group_id is not None:  # DM entries keep their 0.3 shape
+                entry["group_id"] = group_id
+                entry["group_name"] = group_name
             self._store[aci].append(entry)
             for q in list(self._subscribers):
                 try:

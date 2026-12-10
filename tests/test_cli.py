@@ -338,7 +338,7 @@ def test_logging_file_default_off_start_adds_no_handler(tmp_path, monkeypatch):
     import hollerback.cli as cli_mod
     calls = []
     monkeypatch.setattr(cli_mod, "add_file_logging", lambda p: calls.append(p))
-    monkeypatch.setattr(cli_mod, "_build_gateway", lambda cfg, acct: (_ for _ in ()).throw(ValueError("stop here")))
+    monkeypatch.setattr(cli_mod, "_build_gateway", lambda cfg, acct, *_: (_ for _ in ()).throw(ValueError("stop here")))
     from hollerback.config import Config, save_config
     cfg = Config()
     cfg.daemon.account = "+10000000000"

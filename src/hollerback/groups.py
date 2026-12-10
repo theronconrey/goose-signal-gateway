@@ -1,0 +1,125 @@
+"""Signal groups: which are trusted, and when a group message addresses the gateway.
+
+Rules (docs/roadmap/decisions/groups.md): a group message is heard only if the
+group is in access.trusted_groups, the sender is trusted on their own, and the
+message addresses the gateway (an @mention of its account, a reply to its
+message, or access.group_prefix).
+"""
+
+import logging
+import os
+import tempfile
+from pathlib import Path
+
+import yaml
+
+from .config import _trusted_groups
+from .signal_client import IncomingMessage
+
+log = logging.getLogger(__name__)
+
+MENTION_PLACEHOLDER = "￼"  # signal-cli puts this where an @mention sits in the text
+
+
+class TrustedGroups:
+    """access.trusted_groups, re-read from config.yaml whenever the file
+    changes, so `hollerback groups untrust` takes effect without a restart.
+    If the file can't be read or is invalid, no group is trusted (fail closed)."""
+
+    def __init__(self, config_path: Path | None, initial: list[str] | None = None):
+        self._path = config_path
+        self._ids = frozenset(initial or ())
+        self._stamp = self._stat() if config_path is not None else None
+
+    def _stat(self):
+        try:
+            st = os.stat(self._path)
+        except OSError:
+            return None
+        # os.replace (save) gives a new inode; mtime_ns and size catch edits in place
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _reload(self) -> None:
+        if self._path is None:
+            return
+        stamp = self._stat()
+        if stamp == self._stamp:
+            return
+        self._stamp = stamp
+        try:
+            with open(self._path) as f:
+                raw = yaml.safe_load(f) or {}
+            access = raw.get("access") or {}
+            if not isinstance(access, dict):
+                raise ValueError("access must be a mapping")
+            ids = frozenset(_trusted_groups(access.get("trusted_groups")))
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            log.warning("Cannot read access.trusted_groups from %s, trusting no groups: %s",
+                        self._path, e)
+            ids = frozenset()
+        if ids != self._ids:
+            log.info("Trusted groups changed: %d trusted", len(ids))
+        self._ids = ids
+
+    def ids(self) -> frozenset[str]:
+        self._reload()
+        return self._ids
+
+    def is_trusted(self, group_id: str) -> bool:
+        return group_id in self.ids()
+
+
+def addressed_text(msg: IncomingMessage, own_aci: str | None, prefix: str | None) -> str | None:
+    """The text to hand on if this group message addresses the gateway, else None.
+
+    It addresses the gateway when it @mentions the gateway's account, quotes
+    (replies to) a message the gateway sent, or starts with `prefix`. Mentions
+    and replies can only be recognised once the gateway knows its own ACI. The
+    prefix is stripped, and so are mention placeholders."""
+    text = msg.text
+    hit = False
+    if own_aci:
+        own = own_aci.lower()
+        if any(m.lower() == own for m in msg.mentions):
+            hit = True
+        if msg.quote_author and msg.quote_author.lower() == own:
+            hit = True
+    if prefix:
+        body = text.lstrip()
+        n = len(prefix)
+        if body[:n].lower() == prefix.lower() and (len(body) == n or not body[n].isalnum()):
+            text = body[n:].lstrip(" \t:,")
+            hit = True
+    if not hit:
+        return None
+    text = text.replace(MENTION_PLACEHOLDER, "").strip()
+    return text or None
+
+
+def edit_trusted_groups(config_path: Path, add: str | None = None, remove: str | None = None) -> list[str]:
+    """Add or remove one id in access.trusted_groups, touching nothing else in
+    config.yaml. Written atomically, mode 0600. Returns the new list."""
+    with open(config_path) as f:
+        raw = yaml.safe_load(f) or {}
+    access = raw.setdefault("access", {})
+    if access is None:
+        access = raw["access"] = {}
+    groups = _trusted_groups(access.get("trusted_groups"))
+    if add is not None and add not in groups:
+        groups.append(add)
+    if remove is not None:
+        groups = [g for g in groups if g != remove]
+    access["trusted_groups"] = groups
+    fd, tmp = tempfile.mkstemp(dir=config_path.parent, prefix=".config_")
+    try:
+        with os.fdopen(fd, "w") as f:
+            yaml.dump(raw, f, default_flow_style=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config_path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return groups

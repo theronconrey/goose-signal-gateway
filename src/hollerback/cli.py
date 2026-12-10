@@ -60,9 +60,10 @@ def version():
 
 # ── start ─────────────────────────────────────────────────────────────────────
 
-def _build_gateway(cfg: Config, acct: str):
+def _build_gateway(cfg: Config, acct: str, config_path: Path | None = None):
     from .backends import build_backend
     from .gateway import Gateway
+    from .groups import TrustedGroups
 
     return Gateway(
         signal_account=acct,
@@ -83,6 +84,8 @@ def _build_gateway(cfg: Config, acct: str):
         agent_busy=cfg.agent.busy,
         owner=cfg.access.owner,
         permission_timeout=cfg.agent.permission_timeout,
+        trusted_groups=TrustedGroups(config_path, cfg.access.trusted_groups),
+        group_prefix=cfg.access.group_prefix,
     )
 
 
@@ -116,7 +119,7 @@ def start(ctx, account, detach, log_level):
             err_console.print(f"[yellow]Not logging to {cfg.logging.file}: {e}[/yellow]")
 
     try:
-        gw = _build_gateway(cfg, acct)
+        gw = _build_gateway(cfg, acct, config_path)
     except ValueError as e:
         err_console.print(f"[red]Cannot start:[/red] {e}")
         sys.exit(1)
@@ -454,6 +457,87 @@ def channel_cmd(ctx, agent_name, log_level):
     channel = Channel(trust=trust, events_url=url, key=agent.key, write=write_stdout,
                       owner_aci=cfg.access.owner)
     asyncio.run(serve_stdio(channel))
+
+
+# ── groups ────────────────────────────────────────────────────────────────────
+
+@cli.group()
+@click.pass_context
+def groups(ctx):
+    """Manage trusted Signal groups."""
+    pass
+
+
+def _signal_groups(cfg: Config) -> list[dict]:
+    from .signal_client import SignalClient
+
+    async def fetch():
+        async with SignalClient(cfg.daemon.account, host=cfg.daemon.signal_cli_host,
+                                port=cfg.daemon.signal_cli_port) as client:
+            return await client.list_groups()
+    try:
+        return asyncio.run(fetch())
+    except Exception as e:
+        err_console.print(f"[red]Cannot list groups from signal-cli:[/red] {e}")
+        sys.exit(1)
+
+
+@groups.command("list")
+@click.pass_context
+def groups_list(ctx):
+    """List the Signal groups this account is in, and which are trusted."""
+    cfg = _load_or_exit(ctx.obj["config_path"])
+    found = _signal_groups(cfg)
+    trusted = set(cfg.access.trusted_groups)
+    if not found and not trusted:
+        console.print("[dim]This account is in no groups.[/dim]")
+        return
+    table = Table("Group id", "Name", "Trusted")
+    for g in found:
+        table.add_row(g["id"], g["name"] or "(unnamed)", "yes" if g["id"] in trusted else "")
+    for gid in sorted(trusted - {g["id"] for g in found}):
+        table.add_row(gid, "(not a member)", "yes")
+    console.print(table)
+    console.print("[dim]Only trusted contacts are heard in a trusted group, and only when they "
+                  "@mention the gateway, reply to its message"
+                  + (f" or start with {cfg.access.group_prefix!r}" if cfg.access.group_prefix else "")
+                  + ".[/dim]")
+
+
+@groups.command("trust")
+@click.argument("group_id")
+@click.pass_context
+def groups_trust(ctx, group_id):
+    """Trust a group (its id from `hollerback groups list`)."""
+    from .groups import edit_trusted_groups
+    config_path = ctx.obj["config_path"]
+    cfg = _load_or_exit(config_path)
+    found = {g["id"]: g for g in _signal_groups(cfg)}
+    if group_id not in found:
+        err_console.print(f"[red]Not a group this account is in:[/red] {group_id} "
+                          "(see `hollerback groups list`)")
+        sys.exit(1)
+    if group_id in cfg.access.trusted_groups:
+        console.print(f"Already trusted: {found[group_id]['name'] or group_id}")
+        return
+    edit_trusted_groups(config_path, add=group_id)
+    console.print(f"[green]✓[/green] Trusted {found[group_id]['name'] or group_id}. "
+                  "A running gateway picks this up on the next group message.")
+
+
+@groups.command("untrust")
+@click.argument("group_id")
+@click.pass_context
+def groups_untrust(ctx, group_id):
+    """Stop trusting a group. A running gateway applies this at once."""
+    from .groups import edit_trusted_groups
+    config_path = ctx.obj["config_path"]
+    cfg = _load_or_exit(config_path)
+    if group_id not in cfg.access.trusted_groups:
+        err_console.print(f"[red]Not a trusted group:[/red] {group_id}")
+        sys.exit(1)
+    edit_trusted_groups(config_path, remove=group_id)
+    console.print(f"[green]✓[/green] No longer trusted: {group_id}")
 
 
 # ── pairing ───────────────────────────────────────────────────────────────────

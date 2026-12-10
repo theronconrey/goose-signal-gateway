@@ -798,7 +798,7 @@ paths = ["src/hollerback", "tests"]
 id = "G3.6"
 milestone = "M3"
 title = "Shared backend with Goose Desktop (docs)"
-outcome = "Documented and verified: hollerback uses a `goose serve` that Desktop attaches to via GOOSE_EXTERNAL_BACKEND, so Signal sessions show in Desktop's session list. README documents the agent section and its limits."
+outcome = "Documented and verified: with agent.discover, hollerback uses Goose Desktop's own goose serve, so Signal sessions show in Desktop's session list (with Include ACP sessions ticked). README documents the agent section and its limits. (Detailed plan assumed GOOSE_EXTERNAL_BACKEND; the G3.4 live run showed discovery of Desktop's server is the simpler, verified path.)"
 depends = ["G3.4", "G3.5"]
 paths = ["README.md", "src/hollerback/cli.py", "tests"]
 

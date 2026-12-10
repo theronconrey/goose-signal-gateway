@@ -2,7 +2,7 @@
 
 ## What this is
 
-A Python service bridging Signal Messenger to AI agents via MCP. Inbound Signal messages from trusted senders are buffered; any MCP client (Claude CLI, Goose Desktop, Cursor, etc.) reads them and replies through the MCP tools. Claude Code can also receive them as they arrive through the channel (below). The gateway never replies on an agent's behalf and has no goosed or ACP client.
+A Python service bridging Signal Messenger to AI agents via MCP. Inbound Signal messages from trusted senders are buffered; any MCP client (Claude CLI, Goose Desktop, Cursor, etc.) reads them and replies through the MCP tools. Claude Code can also receive them as they arrive through the channel (below). With `agent.backend` set (M3), the gateway also hands each trusted sender's messages to an ACP agent (claude-agent-acp over stdio, or goose serve over WebSocket) and sends the agent's reply; see Agent backends below. It has no goosed client.
 
 This is a proof-of-concept prototype.
 
@@ -74,6 +74,28 @@ from the owner's ACI becomes the verdict. Research preview: launched with
 `--dangerously-load-development-channels server:hollerback-channel`,
 interactive sessions only. Decisions: `docs/roadmap/decisions/channel-spike.md`.
 
+## Agent backends (M3)
+
+`agent.backend` in config.yaml: `none` (default; nothing answers on its own),
+`acp-stdio` (spawns `agent.command`, e.g. claude-agent-acp) or `acp-goose`
+(goose serve at `agent.url` with `agent.secret`, or `agent.discover`). Code:
+`src/hollerback/backends/` (only place that imports the `acp` SDK, pinned
+`agent-client-protocol[http]~=1.1`), `agent_router.py`, `agent_permissions.py`,
+`session_map.py` (SessionStore). Rules that reviews enforced:
+
+- Tool use: each session is put in a prompting mode (`default` for
+  claude-agent-acp, `approve` for goose) and fails closed if it can't be.
+  `session/request_permission` goes to `access.owner` on Signal with a code;
+  only the owner's `yes/no <code>` counts; timeout or no owner means no; an
+  allow is `allow_once`, never "always"; requests outside a running turn are
+  cancelled; an identical repeat in the same turn reuses the answer.
+- Sessions persist per (gateway account, agent command, cwd) in
+  `agent.sessions_file`; resumed with session/resume or session/load.
+- Discovery only uses a same-user `goose serve` that itself holds the
+  listening socket; secrets are never logged (websockets' DEBUG handshake
+  log is clamped).
+- Decisions: `docs/roadmap/decisions/acp-client.md`.
+
 ## Message formatting contract
 
 Signal renders plain text only. `send_signal_message` rejects messages that
@@ -91,7 +113,8 @@ owner-specific style guidance can be appended via `signal.style_prompt` in
 - Trusted inbound messages are buffered in `MessageBuffer` (in-memory, keyed by ACI, 500 messages per sender, 1000 senders) and the sender gets a read receipt.
 - Untrusted senders under `pairing` get a pairing code; they are not buffered and get no read receipt.
 - `get_messages` MCP tool returns buffered messages. The buffer is not persisted.
-- `approvals.py` and `session_map.py` are not used by the gateway at the moment.
+- With an agent backend, each trusted message is also submitted to `AgentRouter` (`agent_router.py`), one turn at a time per sender (ACI), with a trust re-check before each turn and each reply.
+- `approvals.py` is not used by the gateway at the moment.
 
 ## Environment
 

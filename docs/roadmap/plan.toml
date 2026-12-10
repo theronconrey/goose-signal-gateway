@@ -48,6 +48,11 @@ status = "done"
 
 [[milestone]]
 id = "M4"
+title = "Hardening: fixes from reviews, released as 0.3.1"
+status = "active"
+
+[[milestone]]
+id = "M5"
 title = "Upstream Signal adapter for Goose's gateway"
 status = "parked"
 
@@ -848,11 +853,172 @@ paths = ["src", "tests", "pyproject.toml"]
   kind = "manual"
   desc = "end to end on the release build: claude-agent-acp and goose serve each answer a Signal message, with one approval and one denial"
 
-# ============================================================== M4 (parked)
+# ============================================================== M4
+# Hardening: the small fixes reviews found, released as 0.3.1 (which also
+# refreshes the PyPI page with the post-0.3.0 README fixes). Detailed
+# 2026-12-09; the owner approved the outline ("solid path, let's go").
+
+[[goal]]
+id = "G4.0"
+milestone = "M4"
+title = "Detail M4"
+outcome = "M4 goals have concrete checks; the parked Goose-adapter milestone moved to M5; the owner has approved the plan."
+review = "none"
+paths = ["docs/roadmap/plan.toml"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "M4 has no draft goals left"
+  run = "python3 scripts/gate.py lint --no-drafts-in M4"
+
+  [[goal.check]]
+  id = "owner-ok"
+  kind = "manual"
+  desc = "the owner approved the detailed M4 plan"
 
 [[goal]]
 id = "G4.1"
 milestone = "M4"
+title = "Docs and sample unit match 0.3.0"
+outcome = "gateway.py's module docstring describes agent backends (it still says hollerback never replies on an agent's behalf), and systemd/hollerback.service no longer hard-codes one developer's path: it runs the uv tool install location (%h/.local/bin/hollerback) and says to prefer `hollerback start --detach`, which writes the unit with the real path."
+depends = ["G4.0"]
+paths = ["src/hollerback/gateway.py", "systemd/hollerback.service"]
+
+  [[goal.check]]
+  id = "docstring"
+  desc = "gateway.py no longer claims hollerback never replies on an agent's behalf"
+  run = "! grep -q 'never replies on an agent' src/hollerback/gateway.py"
+
+  [[goal.check]]
+  id = "unit"
+  desc = "the sample unit has no developer-specific path"
+  run = "! grep -q '/home/' systemd/hollerback.service && grep -q '%h/.local/bin/hollerback' systemd/hollerback.service"
+
+[[goal]]
+id = "G4.2"
+milestone = "M4"
+title = "logging.file works or is gone"
+outcome = "logging.file is honoured: when set, the gateway also logs to that file (rotating, mode 0600); its default is unset, so nothing new is written unless asked. Today the key is accepted and ignored."
+depends = ["G4.0"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "file"
+  desc = "test *logging_file_written*: with logging.file set, start writes gateway log lines to it with mode 0600"
+  run = "uv run pytest -q -k logging_file_written"
+
+  [[goal.check]]
+  id = "default-off"
+  desc = "test *logging_file_default_off*: with no logging.file, no log file is created"
+  run = "uv run pytest -q -k logging_file_default_off"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G4.3"
+milestone = "M4"
+title = "Ignore the gateway's own messages by ACI"
+outcome = "At start the gateway asks signal-cli for its own ACI (getUserStatus on its own number) and parse_envelope drops envelopes from that ACI as well as from its own number, so its own messages never reach the trust check, the buffer or an agent even when the number is hidden. If the lookup fails, the number check still applies and a warning is logged."
+depends = ["G4.0"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "own-aci"
+  desc = "test *own_aci_dropped*: an envelope from the gateway's own ACI without a number is dropped"
+  run = "uv run pytest -q -k own_aci_dropped"
+
+  [[goal.check]]
+  id = "lookup"
+  desc = "test *own_aci_lookup*: start fetches the ACI via getUserStatus; a failed lookup logs a warning and keeps the number check"
+  run = "uv run pytest -q -k own_aci_lookup"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G4.4"
+milestone = "M4"
+title = "gate.py PII scan: no false positive on code point ranges"
+outcome = "find_pii no longer flags text like U+2066-2069 as a phone number (no letter or + directly before the match), and still catches real E.164 and US numbers, UUIDs and ACI prefixes."
+depends = ["G4.0"]
+paths = ["scripts/gate.py", "tests/test_gate.py"]
+
+  [[goal.check]]
+  id = "codepoints"
+  desc = "test *pii_codepoint_range*: U+2066-2069 and similar are not flagged; +15551234567 still is"
+  run = "uv run pytest -q -k pii_codepoint_range"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "gate tests pass"
+  run = "uv run pytest -q tests/test_gate.py"
+
+[[goal]]
+id = "G4.5"
+milestone = "M4"
+title = "Prune stale agent-session keys"
+outcome = "When an agent backend starts, entries in agent.sessions_file under other agent keys (a different gateway account, agent command or cwd) are removed, so old sessions don't pile up after config changes. Entries for the current key are untouched."
+depends = ["G4.0"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "prune"
+  desc = "test *sessions_prune_other_keys*: start drops other keys' entries and keeps the current key's"
+  run = "uv run pytest -q -k sessions_prune_other_keys"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G4.GATE"
+milestone = "M4"
+title = "M4 exit gate"
+outcome = "All M4 goals closed, a full regression sweep passes at one commit, 0.3.1 built, tagged, released on GitHub and published to PyPI, the next milestone rolled."
+depends = ["G4.1", "G4.2", "G4.3", "G4.4", "G4.5"]
+paths = ["src", "tests", "pyproject.toml"]
+
+  [[goal.check]]
+  id = "verify"
+  desc = "all other M4 goals closed and none regressed"
+  run = "python3 scripts/gate.py verify --milestone M4 --exclude G4.GATE"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "version"
+  desc = "version bumped"
+  run = "grep -q '^version = \"0.3.1\"' pyproject.toml"
+
+  [[goal.check]]
+  id = "build"
+  desc = "sdist and wheel build"
+  run = "uv build --out-dir \"$(mktemp -d)\""
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "the 0.3.1 build runs as the owner's gateway: a Signal message round trip, and (with logging.file set) the log file is written"
+
+  [[goal.check]]
+  id = "roll"
+  kind = "manual"
+  desc = "the next milestone has been chosen with the owner and detailed"
+
+# ============================================================== M5 (parked)
+
+[[goal]]
+id = "G5.1"
+milestone = "M5"
 title = "Signal adapter for Goose's built-in gateway"
 outcome = "Implement goose::gateway::Gateway for Signal (via signal-cli) upstream. Parked: Goose-only, does not serve the multi-harness goal. Revisit if M3 stalls."
 draft = true
@@ -875,21 +1041,3 @@ title = "Report Signal safety-number changes for paired contacts and require re-
 [[backlog]]
 title = "Group messages: the SSE parser ignores groupInfo, so group messages are handled as DMs from the sender and unknown group members get pairing-code DMs (found in G1.7 review)"
 
-[[backlog]]
-title = "systemd/hollerback.service hardcodes ExecStart=/home/theron/Projects/Personal/hollerback/.venv/bin/hollerback; generate it from the install path instead (found in G1.1 review)"
-
-[[backlog]]
-title = "logging.file is never wired to a handler, so nothing writes gateway.log (found in G1.1 review; stream.* and sessions.storage removed at the M1 gate)"
-
-[[backlog]]
-title = "parse_envelope excludes the gateway's own account by number only; also exclude its own ACI (fetch via signal-cli at start) (found in G1.5 review)"
-
-
-[[backlog]]
-title = "gate.py find_pii flags Unicode code point ranges like U+2066-2069 as phone numbers (the +E.164 pattern); require no letter before the + (found in G2.5 review)"
-
-[[backlog]]
-title = "agent-sessions.json keeps entries under an old agent key (gateway account, agent command, cwd) forever after any of those change in config; prune keys not used by the current config at startup (found in G3.5 review)"
-
-[[backlog]]
-title = "gateway.py's module docstring still says hollerback never replies on an agent's behalf; with an agent backend it does (found in G3.6 review; src change deferred so the M3 gate's receipts stay fresh)"

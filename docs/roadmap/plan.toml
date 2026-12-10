@@ -42,7 +42,7 @@ status = "active"
 [[milestone]]
 id = "M3"
 title = "ACP backend: hollerback drives any ACP agent"
-status = "active"
+status = "done"
 
 [[milestone]]
 id = "M4"

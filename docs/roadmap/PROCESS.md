@@ -135,6 +135,55 @@ goals with an outcome but no checks; `gate.py` refuses to run a draft.
   owner approval. Never weaken a check to make code pass.
 - Dropping a goal: set `dropped = "<reason>"` in `plan.toml`. Its receipts stay.
 
+## Branches and releases
+
+Adopted 2026-12-09, after a review of how Fedora-ecosystem projects (cockpit,
+osbuild, packit, dnf5, toolbox, fedora-messaging, bodhi) work: most use one
+trunk named `main`, short-lived branches and release tags on the trunk.
+
+- **One trunk: `main`.** Goals are worked and gated directly on `main`, one at
+  a time, commits prefixed with the goal id. There is no second long-lived
+  branch to keep in step with it.
+- **Short-lived branches only for parallel work,** such as a milestone that
+  starts before the previous one closes. Use a worktree on a branch named
+  after the goal (`m4/g4.1`). Merge it back with a merge commit and delete it:
+
+  ```
+  git worktree add ../hollerback-m4 -b m4/g4.1 main
+  # work and gate in ../hollerback-m4, push with: git -C ../hollerback-m4 push -u origin m4/g4.1
+  git switch main && git merge --no-ff m4/g4.1 && git push
+  git worktree remove ../hollerback-m4 && git branch -d m4/g4.1 && git push origin --delete m4/g4.1
+  ```
+
+- **Never rewrite gated history.** Receipts are fresh only while `HEAD`
+  descends from the commit they recorded, so: no squash merges, no rebasing
+  of pushed branches, no force-pushes. Branch names don't matter to receipts;
+  commits do.
+- **Pull requests are optional for the owner and agents:** the gate's
+  independent review already does that job and leaves receipts. External
+  contributions come in as PRs and are taken through a goal (as PR #3 was in
+  G0.3), then merged with `gh pr merge N --merge`.
+- **Releases are tags on `main`.** After the milestone gate closes and the
+  version is bumped and committed:
+
+  ```
+  git tag -a vX.Y.Z -m "hollerback X.Y.Z"
+  git push origin vX.Y.Z
+  gh release create vX.Y.Z --verify-tag --notes-file <notes>
+  uv build && uv publish      # PyPI, token in ~/.config/pypi-hollerback.token
+  ```
+
+  No stable branch at this size. If a fix must go to an old release, branch
+  `release-X.Y` from its tag at that point.
+- **GitHub enforces part of this:** rulesets block force-pushes and deletion
+  of `main` and any update or deletion of `v*` tags; PRs can only be merged
+  with a merge commit (squash and rebase merging are off). PRs and status
+  checks are not required, so agents can push to `main`. If CI is added, a
+  workflow running `python3 scripts/gate.py verify` is the natural first
+  check.
+
+Releases so far: 0.2.0 shipped M1; 0.3.0 shipped M2 and M3 together.
+
 ## Commands
 
 ```

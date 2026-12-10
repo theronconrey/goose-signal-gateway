@@ -14,6 +14,11 @@ goal, treat its checks as the spec, record check/attest/review receipts with
 `scripts/gate.py`, and close the goal only when the gate passes. Reviews must
 come from a different agent or person than the implementer.
 
+Branches: work on `main` (the only long-lived branch); parallel work goes in a
+short-lived worktree branch merged back with `--no-ff`. Never squash, rebase
+pushed work or force-push: receipts depend on commit ancestry. Releases are
+tags on `main`. See "Branches and releases" in PROCESS.md.
+
 goosed's REST API was removed in Goose 1.42, and hollerback's goosed client
 and discovery were removed with it. `docs/acp-findings.md`,
 `docs/desktop-integration.md` and `docs/UPSTREAM_ASKS.md` describe that era and

@@ -331,3 +331,21 @@ def test_guest_tool_ask_broad_kinds_warned(tmp_path):
         assert r.exit_code == 0 and "all its MCP tools" in " ".join(r.output.split())
         r = CliRunner().invoke(cli, ["--config", str(path), "guests", "tools", GUEST, "think"])
         assert r.exit_code == 0 and "subagents" in " ".join(r.output.split())
+
+
+async def test_guest_tool_ask_contact_also_guest_in_owner_group(tmp_path):
+    # G6.3 delta review after G6.5: in an untrusted group the owner is in, a
+    # contact who is also a guest is a contact, so their turns always ask
+    fake = FakeBackend(hold=True)
+    g, store = build(tmp_path, fake, tools="edit,read,execute,other")
+    store.add(CONTACT, None, "edit,read,execute,other")
+    asked = broker_spy(g)
+    await running_turn(g, fake, CONTACT)
+    conv = GROUP_PREFIX + GID
+    assert await g._group_role(GID, CONTACT, None) == "contact"
+    assert await g._ask_permission(PermissionRequest(conv, "W", "", kind="edit")) is False
+    assert len(asked) == 1 and asked[0].requested_by is None
+    assert await g._group_role(GID, GUEST, None) == "guest"  # a pure guest is still a guest
+    for gate in fake.gates.values():
+        gate.set()
+    await g._router.stop()

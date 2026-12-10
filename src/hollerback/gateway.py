@@ -2,8 +2,10 @@
 Main gateway loop.
 
 Signal SSE stream → trust check → message buffer, exposed to agents through
-the MCP server (get_messages / send_signal_message). The gateway itself never
-replies on an agent's behalf; agents read and send through MCP.
+the MCP server (get_messages / send_signal_message) and the Claude Code
+channel's /events stream. With an agent backend configured (agent.backend),
+each trusted message is also handed to an ACP agent through AgentRouter, and
+the gateway sends the agent's reply; without one it never replies on its own.
 """
 
 import asyncio

@@ -1,3 +1,12 @@
+# Reference user unit for the hollerback gateway.
+#
+# Prefer `hollerback start --detach`: it writes this unit to
+# ~/.config/systemd/user/hollerback.service with the real path of the
+# hollerback command and starts it. This copy assumes
+# `uv tool install hollerback`, which puts the command in ~/.local/bin
+# (%h is your home directory). From a clone, point ExecStart at the
+# clone's .venv/bin/hollerback instead.
+
 [Unit]
 Description=Hollerback
 Documentation=https://github.com/theronconrey/hollerback
@@ -6,7 +15,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/home/theron/Projects/Personal/hollerback/.venv/bin/hollerback start
+ExecStart=%h/.local/bin/hollerback start
 Restart=on-failure
 RestartSec=5s
 StandardOutput=journal

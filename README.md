@@ -220,6 +220,15 @@ hollerback stop
 hollerback start              # foreground, for debugging
 ```
 
+Logs go to the systemd journal (or the terminal, in the foreground). To also keep them in a file:
+
+```yaml
+logging:
+  file: ~/.local/state/hollerback/hollerback.log
+```
+
+The file rotates at 5 MB (three old copies are kept), is readable only by you, and holds phone numbers and message excerpts. The path older setups saved, `~/.local/state/hollerback/gateway.log`, is ignored; pick another name.
+
 ---
 
 ## Upgrading from 0.3.0 to 0.3.1
@@ -231,6 +240,7 @@ A maintenance release: fixes found in review.
 | `logging.file` now works: `hollerback start` also logs to that file (rotating, readable only by you). It is unset by default. The path earlier setups saved, `~/.local/state/hollerback/gateway.log`, is ignored so nothing starts logging unasked. | To log to a file, set `logging.file` to another path, e.g. `~/.local/state/hollerback/hollerback.log`. |
 | The gateway recognises its own messages by its Signal account ID as well as its number. | Nothing. |
 | `systemd/hollerback.service` (the reference unit) runs `~/.local/bin/hollerback`. | Nothing if you use `hollerback start --detach`, which writes the unit itself. |
+| With an agent backend, `start` drops this gateway's saved agent sessions from an older `agent.command` or `agent.cwd` (logged as "Dropped agent sessions from N earlier agent setup(s)"). Other gateways' entries in a shared file are kept. | Nothing. |
 
 ---
 
@@ -490,6 +500,7 @@ With `discover: true` and Goose Desktop open, hollerback uses Desktop's own `goo
 - **An agent backend acts on what trusted senders write.** Anyone you trust can ask the agent to do things in `agent.cwd` with your user's permissions. Its tool use still needs the owner's yes on Signal, unless `agent.permission_mode: agent` hands that decision back to the agent.
 - **Only the owner approves tool use.** The channel sends Claude Code's permission requests to `access.owner` only, and only the owner's `yes`/`no` replies count as answers; from anyone else they arrive as ordinary messages.
 - **Treat `~/.config/hollerback/` like credentials.** `config.yaml` holds the same agent keys.
+- **Logs hold phone numbers and message excerpts.** The journal does by default; a `logging.file` does too, and is created readable only by you.
 - **signal-cli belongs on loopback.** hollerback talks to signal-cli over plain HTTP with no authentication. If `daemon.signal_cli_host` is not a loopback address, message text, phone numbers and the inbound stream cross the network in the clear, and anyone who can reach signal-cli's port controls the Signal account. hollerback warns at `start`, `setup` and in `doctor`. If signal-cli must run elsewhere, reach it through an SSH tunnel or VPN and keep its `--http` bound to loopback on that host.
 - **signal-cli key material** at `~/.local/share/signal-cli` (mode 0700). Do not expose it.
 

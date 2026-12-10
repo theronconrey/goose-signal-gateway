@@ -188,3 +188,17 @@ def test_group_envelope_parsed():
 def test_group_envelope_parsed_dm_has_no_group():
     m = parse_envelope(env(sourceUuid=ACI_A), ACCOUNT)
     assert (m.group_id, m.group_name, m.mentions, m.quote_author) == (None, None, (), None)
+
+
+@pytest.mark.parametrize("group_info", [{}, {"groupId": ""}, {"groupId": None}, {"groupId": 5}, "oops", []])
+def test_group_envelope_parsed_malformed_group_dropped(group_info):
+    # any groupInfo marks a group message; without a usable groupId it is
+    # dropped, never handled as a DM from the sender
+    assert parse_envelope({"timestamp": 9, "sourceUuid": ACI_A, "dataMessage": {
+        "message": "hello", "groupInfo": group_info}}, ACCOUNT) is None
+
+
+def test_group_envelope_parsed_malformed_extras_ignored():
+    m = parse_envelope({"timestamp": 9, "sourceUuid": ACI_A, "dataMessage": {
+        "message": "hello", "mentions": "oops", "quote": ["x"]}}, ACCOUNT)
+    assert (m.group_id, m.mentions, m.quote_author) == (None, (), None)

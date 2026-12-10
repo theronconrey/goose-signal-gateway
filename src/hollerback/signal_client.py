@@ -112,16 +112,27 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
         log.warning("Dropping message without sourceUuid (number %s): cannot identify sender",
                     number or "hidden")
         return None
-    group = data.get("groupInfo") or {}
-    mentions = tuple(m["uuid"] for m in data.get("mentions") or []
-                     if isinstance(m, dict) and m.get("uuid"))
-    quote = data.get("quote") or {}
+    # Any groupInfo makes it a group message. One without a usable groupId is
+    # dropped rather than handled as a DM (fail closed).
+    group = data.get("groupInfo")
+    group_id = None
+    if group is not None:
+        group_id = group.get("groupId") if isinstance(group, dict) else None
+        if not isinstance(group_id, str) or not group_id:
+            log.warning("Dropping group message without a groupId")
+            return None
+    group_name = group.get("groupName") if isinstance(group, dict) else None
+    mentions_raw = data.get("mentions")
+    mentions = tuple(m["uuid"] for m in (mentions_raw if isinstance(mentions_raw, list) else [])
+                     if isinstance(m, dict) and isinstance(m.get("uuid"), str) and m["uuid"])
+    quote = data.get("quote")
+    quote_author = quote.get("authorUuid") if isinstance(quote, dict) else None
     return IncomingMessage(sender_aci=aci, sender_number=number, text=text,
                            timestamp=env.get("timestamp", 0),
-                           group_id=group.get("groupId") or None,
-                           group_name=group.get("groupName") or None,
+                           group_id=group_id,
+                           group_name=group_name if isinstance(group_name, str) and group_name else None,
                            mentions=mentions,
-                           quote_author=quote.get("authorUuid") or None)
+                           quote_author=quote_author if isinstance(quote_author, str) and quote_author else None)
 
 
 class SignalClient:

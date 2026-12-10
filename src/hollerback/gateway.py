@@ -276,7 +276,7 @@ class Gateway:
         # A group message is never a DM from its sender: no pairing code, no
         # read receipt, no buffer. Trusted groups arrive in G5.2.
         if msg.group_id is not None:
-            log.info("Dropping group message from %s: groups are not trusted", sender)
+            log.debug("Dropping group message from %s: groups are not trusted", sender)
             return
 
         # Intake (trust, dedup, pairing, buffer) runs one message at a time in

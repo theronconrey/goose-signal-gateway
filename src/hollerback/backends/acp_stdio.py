@@ -118,10 +118,11 @@ class AcpStdioBackend:
         self._cancel_before_start: set[str] = set()  # cancelled while its session was opening
         self._asking: dict[str, set[asyncio.Task]] = {}  # session id -> open permission asks
         self._cancel_requested: set[str] = set()  # sessions whose running turn was cancelled
-        # the owner's answers in the running turn, by tool call id: an agent that
-        # asks twice about the same call (goose serve with claude-acp does) is
-        # answered the same way without asking the owner again
-        self._decided: dict[str, dict[str, bool]] = {}
+        # the owner's answers in the running turn, by tool call id, with what the
+        # owner was shown: an agent that asks again about the same call (goose
+        # serve with claude-acp does) gets the same answer without asking again,
+        # but an allow is reused only for an identical request
+        self._decided: dict[str, dict[str, tuple[str, str, bool]]] = {}
         self._mode_fixes: set[asyncio.Task] = set()
         self._stack: contextlib.AsyncExitStack | None = None
         self._conn = None
@@ -454,23 +455,28 @@ class AcpStdioBackend:
         allowed = False
         conversation = self._conversation_of.get(session_id)
         tool = _tool_name(tool_call)
+        detail = _tool_detail(tool_call)
         call_id = getattr(tool_call, "tool_call_id", None)
         running = session_id in self._collecting
-        log.info("Agent permission request: %s (session %s, call %s, %s)", tool, session_id, call_id,
+        # the title often carries the command or path: full title at DEBUG only
+        log.info("Agent permission request: %s tool (session %s, call %s, %s)",
+                 getattr(tool_call, "kind", None) or "a", session_id, call_id,
                  "turn running" if running else "no turn running")
+        log.debug("Agent permission request title: %s", tool)
         if not running:
             # ACP permission requests belong to a prompt turn; one after the turn
             # ended (or before it began) is not put to the owner
             return cancelled
-        decided = self._decided.get(session_id, {})
-        if call_id is not None and call_id in decided:
-            allowed = decided[call_id]
+        decided = self._decided.get(session_id)  # this turn's answers
+        previous = decided.get(call_id) if decided is not None and call_id is not None else None
+        if previous is not None and (not previous[2] or previous[:2] == (tool, detail)):
+            # a deny holds for anything under that id; an allow only for what was shown
+            allowed = previous[2]
             log.info("Repeat request for call %s: reusing the owner's answer (%s)",
                      call_id, "allow" if allowed else "deny")
         elif self._ask_permission is not None and conversation is not None:
             ask = asyncio.ensure_future(self._ask_permission(PermissionRequest(
-                conversation=conversation, tool=_tool_name(tool_call),
-                description=_tool_detail(tool_call))))
+                conversation=conversation, tool=tool, description=detail)))
             self._asking.setdefault(session_id, set()).add(ask)
             try:
                 allowed = await ask
@@ -483,8 +489,10 @@ class AcpStdioBackend:
                 allowed = False
             finally:
                 self._asking.get(session_id, set()).discard(ask)
-            if call_id is not None and session_id in self._decided:
-                self._decided[session_id][call_id] = bool(allowed)
+            # into this turn's answers only: an ask that outlived its turn must
+            # not leave an answer for the next one
+            if call_id is not None and decided is not None and self._decided.get(session_id) is decided:
+                decided[call_id] = (tool, detail, bool(allowed))
         if session_id in self._cancel_requested:
             return cancelled  # the turn was cancelled while the owner was answering
         # by kind, never by position; never an "always" option

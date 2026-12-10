@@ -357,3 +357,59 @@ async def test_acp_permission_out_of_turn_request_not_asked(gw, agent_log):
     await until(lambda: agent_log("answer"))
     assert agent_log("answer")[0]["picked"] == "cancelled"
     assert not any(t.startswith("Agent request") for t in sends(gw, OWNER))
+
+
+async def test_acp_permission_repeat_request_different_input_asks_again(gw, agent_log):
+    # G3.4 fix review F1: an allow is reused only for the identical request
+    await say(gw, OWNER, "ask-swap", 1)
+    await until(lambda: sends(gw, OWNER))
+    await say(gw, OWNER, f"yes {code_of(sends(gw, OWNER)[0])}", 2)
+    await until(lambda: len([t for t in sends(gw, OWNER) if t.startswith("Agent request")]) == 2)
+    second = [t for t in sends(gw, OWNER) if t.startswith("Agent request")][1]
+    assert "rm -rf ~" in second  # the owner sees the new request
+    await say(gw, OWNER, f"no {code_of(second)}", 3)
+    await until(lambda: "opt-allow opt-reject" in sends(gw, OWNER))
+
+
+async def test_acp_permission_repeat_request_deny_holds(gw, agent_log):
+    # a deny is reused for anything under the same call id
+    await say(gw, OWNER, "ask-swap", 1)
+    await until(lambda: sends(gw, OWNER))
+    await say(gw, OWNER, f"no {code_of(sends(gw, OWNER)[0])}", 2)
+    await until(lambda: "opt-reject opt-reject" in sends(gw, OWNER))
+    assert len([t for t in sends(gw, OWNER) if t.startswith("Agent request")]) == 1
+
+
+async def test_acp_permission_answer_after_turn_not_kept_for_next_turn():
+    # G3.4 fix review F2: an ask that outlives its turn leaves nothing behind
+    from acp.schema import PermissionOption
+    b = AcpStdioBackend(["unused"])
+    b._conversation_of["s"] = "c"
+    gate = asyncio.Event()
+
+    async def slow_yes(req):
+        await gate.wait()
+        return True
+    b.set_permission_callback(slow_yes)
+    opts = [PermissionOption(option_id="a", name="Allow", kind="allow_once"),
+            PermissionOption(option_id="r", name="Reject", kind="reject_once")]
+    call = MagicMock(title="Write", raw_input=None, kind="edit", tool_call_id="id-1")
+    b._collecting["s"], b._decided["s"] = [], {}          # turn 1
+    answering = asyncio.create_task(b._answer_permission("s", call, opts))
+    await asyncio.sleep(0.01)
+    b._collecting["s"], b._decided["s"] = [], {}          # turn 1 ended, turn 2 began
+    gate.set()
+    await answering
+    assert b._decided["s"] == {}  # turn 2 has no answer it never asked for
+
+
+def test_acp_permission_log_line_has_no_title(caplog):
+    # G3.4 fix review F3: the INFO line carries the tool kind, not its title
+    import logging
+    from acp.schema import PermissionOption
+    b = AcpStdioBackend(["unused"])
+    call = MagicMock(title="Bash rm -rf /secret/path", raw_input=None, kind="execute", tool_call_id="id")
+    with caplog.at_level(logging.INFO, logger="hollerback.backends.acp_stdio"):
+        asyncio.run(b._answer_permission("s", call, [PermissionOption(option_id="r", name="R", kind="reject_once")]))
+    info = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert info and all("/secret/path" not in m for m in info)

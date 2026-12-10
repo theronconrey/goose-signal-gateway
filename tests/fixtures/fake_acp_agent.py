@@ -15,6 +15,7 @@ The prompt text picks the behaviour:
   "long"       ask permission for a Bash command padded past what a prompt shows
   "ask-twice"  ask permission twice for the same tool call, reply with both answers
   "ask-late"   reply, then ask permission after the turn has ended
+  "ask-swap"   ask twice under one tool call id: a write, then a different command
 Sessions start in mode "auto" (FAKE_ACP_MODES=none: no modes reported)
   anything     reply "echo: <text>" in two chunks
   "history"    reply with how many earlier prompts this session has seen
@@ -219,12 +220,16 @@ class FakeAgent:
                          PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once")])
             _log("answer", session=session_id, picked=getattr(resp.outcome, "option_id", None) or resp.outcome.outcome)
             return PromptResponse(stop_reason="end_turn")
-        if text in ("ask-twice", "ask-late"):
+        if text in ("ask-twice", "ask-late", "ask-swap"):
+            calls = iter([("Write /tmp/y.txt", {"file_path": "/tmp/y.txt"}),
+                          ("Bash" if text == "ask-swap" else "Write /tmp/y.txt",
+                           {"command": "rm -rf ~"} if text == "ask-swap" else {"file_path": "/tmp/y.txt"})])
+
             async def ask():
+                title, raw = next(calls)
                 resp = await self.conn.request_permission(
                     session_id=session_id,
-                    tool_call=ToolCallUpdate(tool_call_id="same-call", title="Write /tmp/y.txt",
-                                             raw_input={"file_path": "/tmp/y.txt"}),
+                    tool_call=ToolCallUpdate(tool_call_id="same-call", title=title, raw_input=raw),
                     options=[PermissionOption(option_id="opt-allow", name="Allow", kind="allow_once"),
                              PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once")])
                 picked = getattr(resp.outcome, "option_id", None) or resp.outcome.outcome

@@ -111,6 +111,7 @@ class AcpStdioBackend:
         self._store = session_store
         # the namespace (the gateway's Signal account) keeps two gateways on one
         # host from sharing a sender's session
+        self._namespace = namespace
         self._agent_key = json.dumps([namespace, self._command, self._cwd])
         self._can_load = self._can_resume = self._can_list = False
         self._listed_cache: set[str] | None = None
@@ -137,8 +138,28 @@ class AcpStdioBackend:
     # ── lifecycle ────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
+        await self._prune_stale_sessions()
         async with self._lock:
             await self._spawn()
+
+    async def _prune_stale_sessions(self) -> None:
+        """Forget sessions this gateway stored under an older agent command or
+        working directory. Other gateways' entries (another namespace) stay."""
+        if self._store is None:
+            return
+
+        def ours(key: str) -> bool:
+            try:
+                return json.loads(key)[0] == self._namespace
+            except (ValueError, TypeError, IndexError, KeyError):
+                return False
+        try:
+            dropped = await asyncio.to_thread(self._store.prune, self._agent_key, ours)
+        except OSError as e:
+            log.warning("Could not prune old agent sessions: %s", e)
+            return
+        if dropped:
+            log.info("Dropped agent sessions from %d earlier agent setup(s)", dropped)
 
     async def _open(self, stack: contextlib.AsyncExitStack):
         """Connect to the agent: (connection, process or None, exited event).

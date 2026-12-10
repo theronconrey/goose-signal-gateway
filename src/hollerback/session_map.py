@@ -97,6 +97,19 @@ class SessionStore:
                 del m[next(iter(m))]
             self._write(agents)
 
+    def prune(self, keep: str, same_owner) -> int:
+        """Drop every agent entry for which same_owner(key) is true, except
+        `keep`; returns how many keys were dropped. Keys of other owners (e.g.
+        another gateway account sharing the file) are left alone."""
+        with self._locked():
+            agents = self._read()
+            stale = [k for k in agents if k != keep and same_owner(k)]
+            if stale:
+                for k in stale:
+                    del agents[k]
+                self._write(agents)
+            return len(stale)
+
     def delete(self, agent: str, conversation: str, session_id: str | None = None) -> None:
         """Forget the conversation's session (only if it is still session_id, when given)."""
         with self._locked():

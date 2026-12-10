@@ -345,3 +345,33 @@ async def test_acp_session_resume_after_restart_cancel_while_agent_starts(env):
         assert "should not run" not in [e["text"] for e in env.events("prompt")]
     finally:
         await b.close()
+
+
+# ── G4.5: stale agent-session keys ───────────────────────────────────────────
+
+async def test_sessions_prune_other_keys(env, tmp_path):
+    import json as _json
+    store = env.store
+    other_cwd = _json.dumps(["", [sys.executable, FAKE], str(tmp_path / "old")])
+    other_cmd = _json.dumps(["", ["old-agent"], str(env.cwd)])
+    other_gateway = _json.dumps(["+10000000002", [sys.executable, FAKE], str(env.cwd)])
+    for key in (other_cwd, other_cmd, other_gateway):
+        store.set(key, "aci-1", "old-session")
+    b = env.backend()
+    store.set(b._agent_key, "aci-1", "current-session")
+    await b.start()
+    try:
+        assert store.get(other_cwd, "aci-1") is None and store.get(other_cmd, "aci-1") is None
+        assert store.get(b._agent_key, "aci-1") == "current-session"
+        assert store.get(other_gateway, "aci-1") == "old-session"  # another gateway's
+    finally:
+        await b.close()
+
+
+def test_sessions_prune_other_keys_store_level(tmp_path):
+    store = SessionStore(tmp_path / "s.json")
+    for k in ("keep", "mine-old", "theirs"):
+        store.set(k, "c", "s")
+    assert store.prune("keep", lambda k: k.startswith(("keep", "mine"))) == 1
+    assert store.get("keep", "c") and store.get("theirs", "c") and store.get("mine-old", "c") is None
+    assert store.prune("keep", lambda k: k.startswith("mine")) == 0  # nothing left to drop

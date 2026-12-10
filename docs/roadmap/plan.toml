@@ -962,7 +962,7 @@ paths = ["scripts/gate.py", "tests/test_gate.py"]
 id = "G4.5"
 milestone = "M4"
 title = "Prune stale agent-session keys"
-outcome = "When an agent backend starts, entries in agent.sessions_file under other agent keys (a different gateway account, agent command or cwd) are removed, so old sessions don't pile up after config changes. Entries for the current key are untouched."
+outcome = "When an agent backend starts, entries in agent.sessions_file that this gateway stored under an older agent command or cwd are removed, so old sessions don't pile up after config changes. Entries for the current key, and keys of other gateway accounts sharing the file (G3.5 F5), are untouched."
 depends = ["G4.0"]
 paths = ["src/hollerback", "tests"]
 

@@ -29,7 +29,8 @@ def aci(number):
 def gmsg(sender, text, gid=GID, ts=100, mentions=(), quote_author=None):
     return IncomingMessage(sender_aci=aci(sender), sender_number=sender, text=text, timestamp=ts,
                            group_id=gid, group_name="Test group", mentions=tuple(mentions),
-                           quote_author=quote_author)
+                           quote_author=quote_author,
+                           mention_spans=tuple((u, None) for u in mentions))
 
 
 def mock_signal(own_aci=OWN_ACI):
@@ -248,3 +249,89 @@ async def test_groups_cli_list_groups_rpc():
         {"id": GID, "name": "Test group", "isMember": True}, {"id": ""}, "junk"]})
     assert await c.list_groups() == [{"id": GID, "name": "Test group", "is_member": True}]
     await c.close()
+
+
+# ── review fixes (G5.2 F1-F6) ────────────────────────────────────────────────
+
+def test_group_untrust_live_non_mapping_config_stays_closed(tmp_path):
+    # F1: valid YAML that is not a mapping must not leave the old set in place
+    path = write_config(tmp_path, [GID])
+    groups = TrustedGroups(path, [GID])
+    assert groups.is_trusted(GID)
+    path.write_text("- just a list\n")
+    assert not groups.is_trusted(GID)
+    assert not groups.is_trusted(GID)  # and stays closed on the next check
+    path.write_text("42\n")
+    assert not groups.is_trusted(GID)
+
+
+def test_group_untrust_live_edit_before_start_not_missed(tmp_path):
+    # F2: the file changed after the config was loaded but before the gateway
+    # built TrustedGroups from that loaded copy
+    path = write_config(tmp_path, [])
+    assert not TrustedGroups(path, [GID]).is_trusted(GID)
+
+
+def test_group_untrust_live_wiring_build_gateway(tmp_path):
+    # F6: production wiring passes the config path, so untrust is live
+    from hollerback.cli import _build_gateway
+    path = write_config(tmp_path, [GID])
+    cfg = load_config(path)
+    cfg.mcp.enabled = False  # no agent keys in this test config
+    gw = _build_gateway(cfg, ACCOUNT, path)
+    assert gw._groups.is_trusted(GID)
+    CliRunner().invoke(cli, ["--config", str(path), "groups", "untrust", GID])
+    assert not gw._groups.is_trusted(GID)
+
+
+def test_group_untrust_live_wiring_start_passes_config_path(tmp_path, monkeypatch):
+    import hollerback.cli as cli_mod
+    path = write_config(tmp_path, [GID])
+    seen = []
+
+    def fake_build(cfg, acct, config_path=None):
+        seen.append(config_path)
+        raise ValueError("stop here")
+    monkeypatch.setattr(cli_mod, "_build_gateway", fake_build)
+    result = CliRunner().invoke(cli, ["--config", str(path), "start"])
+    assert "stop here" in result.output
+    assert seen == [path]
+
+
+def test_group_addressed_rule_prefix_boundaries():
+    # F3: a symbol prefix may run into the text; a word prefix needs a boundary
+    assert addressed_text(gmsg(TRUSTED, "!help me"), OWN_ACI, "!") == "help me"
+    assert addressed_text(gmsg(TRUSTED, "hb_x"), OWN_ACI, "hb") is None
+    assert addressed_text(gmsg(TRUSTED, "hb-ok"), OWN_ACI, "hb") == "ok"
+    assert addressed_text(gmsg(TRUSTED, "hb, do it"), OWN_ACI, "hb") == "do it"
+
+
+def test_group_addressed_rule_other_mentions_kept_as_names():
+    # F5: only the gateway's own mention is dropped
+    m = IncomingMessage(sender_aci=aci(TRUSTED), sender_number=TRUSTED,
+                        text="￼ ask ￼ about it", timestamp=1, group_id=GID,
+                        mentions=(OWN_ACI, OTHER_ACI),
+                        mention_spans=((OWN_ACI, "bot"), (OTHER_ACI, "Alice")))
+    assert addressed_text(m, OWN_ACI, None) == "ask @Alice about it"
+
+
+def test_group_envelope_parsed_mention_spans_in_text_order():
+    from hollerback.signal_client import parse_envelope
+    m = parse_envelope({"timestamp": 1, "sourceUuid": OTHER_ACI, "dataMessage": {
+        "message": "￼ and ￼", "groupInfo": {"groupId": GID},
+        "mentions": [{"uuid": OWN_ACI, "name": "bot", "start": 6, "length": 1},
+                     {"name": "Bob", "start": 0, "length": 1}]}}, ACCOUNT)
+    assert m.mention_spans == ((None, "Bob"), (OWN_ACI, "bot"))
+    assert m.mentions == (OWN_ACI,)
+
+
+async def test_group_member_rule_group_entries_separate_from_dms():
+    # F4: group traffic doesn't make a DM contact or push out the sender's DMs
+    from hollerback.message_buffer import MessageBuffer, _MAX_PER_CONTACT
+    buf = MessageBuffer()
+    await buf.append("aci-1", None, "dm", 1)
+    for i in range(_MAX_PER_CONTACT + 5):
+        await buf.append("aci-1", None, f"g{i}", 2 + i, group_id=GID, group_name="G")
+    await buf.append("aci-2", None, "group only", 9999, group_id=GID, group_name="G")
+    assert "dm" in [m["text"] for m in await buf.get()]
+    assert [a for a, _ in await buf.senders()] == ["aci-1"]

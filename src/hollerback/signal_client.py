@@ -51,6 +51,9 @@ class IncomingMessage:
     # (a reply), so the gateway can tell when a group message addresses it.
     mentions: tuple[str, ...] = ()
     quote_author: str | None = None
+    # every mention as (uuid, display name), in text order: the i-th U+FFFC
+    # placeholder in text is the i-th span
+    mention_spans: tuple[tuple[str | None, str | None], ...] = ()
 
     @property
     def sender(self) -> str:
@@ -123,8 +126,14 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
             return None
     group_name = group.get("groupName") if isinstance(group, dict) else None
     mentions_raw = data.get("mentions")
-    mentions = tuple(m["uuid"] for m in (mentions_raw if isinstance(mentions_raw, list) else [])
-                     if isinstance(m, dict) and isinstance(m.get("uuid"), str) and m["uuid"])
+    mention_list = [m for m in (mentions_raw if isinstance(mentions_raw, list) else [])
+                    if isinstance(m, dict)]
+    mention_list.sort(key=lambda m: m.get("start") if isinstance(m.get("start"), int) else 0)
+
+    def _s(v):
+        return v if isinstance(v, str) and v else None
+    mentions = tuple(m["uuid"] for m in mention_list if _s(m.get("uuid")))
+    spans = tuple((_s(m.get("uuid")), _s(m.get("name"))) for m in mention_list)
     quote = data.get("quote")
     quote_author = quote.get("authorUuid") if isinstance(quote, dict) else None
     return IncomingMessage(sender_aci=aci, sender_number=number, text=text,
@@ -132,6 +141,7 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
                            group_id=group_id,
                            group_name=group_name if isinstance(group_name, str) and group_name else None,
                            mentions=mentions,
+                           mention_spans=spans,
                            quote_author=quote_author if isinstance(quote_author, str) and quote_author else None)
 
 

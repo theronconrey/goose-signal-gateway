@@ -18,6 +18,10 @@ class MessageBuffer:
         self._store: dict[str, deque[dict]] = {}
         self._last_seen: dict[str, float] = {}   # aci -> time.time() of last append
         self._numbers: dict[str, str | None] = {}  # aci -> last number seen
+        # group messages: their own bounded store, keyed by group id, so group
+        # traffic never pushes out a sender's DMs or makes them a DM contact
+        self._groups: dict[str, deque[dict]] = {}
+        self._group_seen: dict[str, float] = {}
         self._max_senders = max_senders
         self._subscribers: set[asyncio.Queue] = set()
         self._overflowed: set[int] = set()  # id() of queues that dropped messages
@@ -51,6 +55,9 @@ class MessageBuffer:
     async def append(self, aci: str, number: str | None, text: str, timestamp: int,
                      group_id: str | None = None, group_name: str | None = None) -> None:
         async with self._lock:
+            if group_id is not None:
+                self._append_group(aci, number, text, timestamp, group_id, group_name)
+                return
             if aci not in self._store:
                 if len(self._store) >= self._max_senders:
                     oldest = min(self._last_seen, key=self._last_seen.get)
@@ -60,20 +67,38 @@ class MessageBuffer:
             self._seq += 1
             entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp,
                      "seq": self._seq}
-            if group_id is not None:  # DM entries keep their 0.3 shape
-                entry["group_id"] = group_id
-                entry["group_name"] = group_name
             self._store[aci].append(entry)
-            for q in list(self._subscribers):
-                try:
-                    q.put_nowait(dict(entry))
-                except asyncio.QueueFull:
-                    # stop feeding it: the stream reports the gap and closes,
-                    # and the client backfills from get_messages
-                    self._subscribers.discard(q)
-                    self._overflowed.add(id(q))
+            self._publish(entry)
             self._last_seen[aci] = time.time()
             self._numbers[aci] = number
+
+    def _append_group(self, aci, number, text, timestamp, group_id, group_name) -> None:
+        if group_id not in self._groups:
+            if len(self._groups) >= self._max_senders:
+                oldest = min(self._group_seen, key=self._group_seen.get)
+                self._groups.pop(oldest, None)
+                self._group_seen.pop(oldest, None)
+            self._groups[group_id] = deque(maxlen=_MAX_PER_CONTACT)
+        self._seq += 1
+        entry = {"phone_number": number, "aci": aci, "text": text, "timestamp": timestamp,
+                 "seq": self._seq, "group_id": group_id, "group_name": group_name}
+        self._groups[group_id].append(entry)
+        self._publish(entry)
+        self._group_seen[group_id] = time.time()
+
+    def _publish(self, entry: dict) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(dict(entry))
+            except asyncio.QueueFull:
+                # stop feeding it: the stream reports the gap and closes,
+                # and the client backfills from get_messages
+                self._subscribers.discard(q)
+                self._overflowed.add(id(q))
+
+    def _all(self) -> list[dict]:
+        return [m for q in self._store.values() for m in q] + \
+               [m for q in self._groups.values() for m in q]
 
     async def senders(self, max_age_s: float = INBOUND_CONTACT_MAX_AGE_S) -> list[tuple[str, str | None]]:
         """(aci, number) of senders who messaged within max_age_s."""
@@ -87,18 +112,18 @@ class MessageBuffer:
 
     async def count(self) -> int:
         async with self._lock:
-            return sum(len(q) for q in self._store.values())
+            return len(self._all())
 
     async def get_after(self, seq: int) -> list[dict]:
         """Messages that arrived after `seq`, oldest first (bounded by retention)."""
         async with self._lock:
-            msgs = [m for q in self._store.values() for m in q if m["seq"] > seq]
+            msgs = [m for m in self._all() if m["seq"] > seq]
             return sorted(msgs, key=lambda m: m["seq"])
 
     async def get(self, phone_number: str | None = None, since: int = 0) -> list[dict]:
         """phone_number filters by sender; it may be a phone number or an ACI."""
         async with self._lock:
-            msgs = [m for q in self._store.values() for m in q]
+            msgs = self._all()
             if phone_number is not None:
                 msgs = [m for m in msgs if phone_number in (m["phone_number"], m["aci"])]
             if since:

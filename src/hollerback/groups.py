@@ -29,7 +29,10 @@ class TrustedGroups:
     def __init__(self, config_path: Path | None, initial: list[str] | None = None):
         self._path = config_path
         self._ids = frozenset(initial or ())
-        self._stamp = self._stat() if config_path is not None else None
+        # unset: the first check re-reads the file, so an edit made between
+        # loading the config and starting the gateway is not missed
+        self._stamp = None
+        self._loaded = config_path is None
 
     def _stat(self):
         try:
@@ -43,17 +46,19 @@ class TrustedGroups:
         if self._path is None:
             return
         stamp = self._stat()
-        if stamp == self._stamp:
+        if self._loaded and stamp == self._stamp:
             return
-        self._stamp = stamp
+        self._stamp, self._loaded = stamp, True
         try:
             with open(self._path) as f:
                 raw = yaml.safe_load(f) or {}
+            if not isinstance(raw, dict):
+                raise ValueError("config.yaml must be a mapping")
             access = raw.get("access") or {}
             if not isinstance(access, dict):
                 raise ValueError("access must be a mapping")
             ids = frozenset(_trusted_groups(access.get("trusted_groups")))
-        except (OSError, ValueError, yaml.YAMLError) as e:
+        except Exception as e:  # anything unexpected: trust no group (fail closed)
             log.warning("Cannot read access.trusted_groups from %s, trusting no groups: %s",
                         self._path, e)
             ids = frozenset()
@@ -87,13 +92,36 @@ def addressed_text(msg: IncomingMessage, own_aci: str | None, prefix: str | None
     if prefix:
         body = text.lstrip()
         n = len(prefix)
-        if body[:n].lower() == prefix.lower() and (len(body) == n or not body[n].isalnum()):
-            text = body[n:].lstrip(" \t:,")
+
+        def word(c: str) -> bool:
+            return c.isalnum() or c == "_"
+        # a word-like prefix ("hb") must end at a word boundary, so "hbx" or
+        # "hb_x" don't match; a symbol prefix ("!") may run into the text ("!help")
+        boundary_ok = not word(prefix[-1]) or len(body) == n or not word(body[n])
+        if body[:n].lower() == prefix.lower() and boundary_ok:
+            text = body[n:].lstrip(" \t:,-")
             hit = True
     if not hit:
         return None
-    text = text.replace(MENTION_PLACEHOLDER, "").strip()
-    return text or None
+    return _render_mentions(text, msg.mention_spans, own_aci).strip() or None
+
+
+def _render_mentions(text: str, spans: tuple, own_aci: str | None) -> str:
+    """Replace each mention placeholder, in order, with @name; drop the
+    gateway's own mention. Placeholders without a matching mention become
+    '@someone'."""
+    own = own_aci.lower() if own_aci else None
+    out, k = [], 0
+    for ch in text:
+        if ch != MENTION_PLACEHOLDER:
+            out.append(ch)
+            continue
+        uuid, name = spans[k] if k < len(spans) else (None, None)
+        k += 1
+        if own and uuid and uuid.lower() == own:
+            continue
+        out.append("@" + (name or "someone"))
+    return "".join(out)
 
 
 def edit_trusted_groups(config_path: Path, add: str | None = None, remove: str | None = None) -> list[str]:

@@ -22,8 +22,23 @@ class PermissionRequest:
     requested_by: str | None = None  # set by the gateway: who the turn is for, in a group
 
 
-# answers a PermissionRequest: True allow, False deny, None no answer (treated as deny)
-PermissionCallback = Callable[[PermissionRequest], Awaitable[bool | None]]
+class _AllowUncached:
+    """Allow this request once, but don't reuse the answer for a repeat of
+    the same call: the next one must be decided afresh (a guest's automatic
+    allow re-checks the guest each time)."""
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return "ALLOW_UNCACHED"
+
+
+ALLOW_UNCACHED = _AllowUncached()
+
+# answers a PermissionRequest: True allow, False deny, None no answer (treated
+# as deny), ALLOW_UNCACHED allow without caching the answer
+PermissionCallback = Callable[[PermissionRequest], Awaitable["bool | None | _AllowUncached"]]
 
 
 class AgentBackend(Protocol):

@@ -31,7 +31,7 @@ from acp.schema import (
 
 from ..session_map import SessionStore
 from ..signal_lint import flatten_markdown
-from . import PermissionCallback, PermissionRequest
+from . import ALLOW_UNCACHED, PermissionCallback, PermissionRequest
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,9 @@ class AcpStdioBackend:
         self._sessions: dict[str, str] = {}       # conversation -> session id
         self._conversation_of: dict[str, str] = {}  # session id -> conversation
         self._collecting: dict[str, list[str]] = {}  # session id -> chunks of the running turn
+        # sessions whose turn was abandoned while the agent may still be at
+        # work: never reopened, so a late request can't land in a later turn
+        self._abandoned: set[str] = set()
         self._lock = asyncio.Lock()  # (re)starting the process
 
     # ── lifecycle ────────────────────────────────────────────────────────────
@@ -297,6 +300,15 @@ class AcpStdioBackend:
             died.cancel()
             if not turn.done():
                 turn.cancel()
+                # abandoned while the agent may still be working on it: start
+                # this conversation on a fresh session next time, so a late
+                # request from this prompt can never be taken for the next
+                # turn's (and its sender's)
+                self._sessions.pop(conversation, None)
+                self._conversation_of.pop(sid, None)
+                self._abandoned.add(sid)
+                log.warning("Turn for %s was abandoned; its agent session will not be reused",
+                            conversation)
             self._collecting.pop(sid, None)
             self._decided.pop(sid, None)
         if resp.stop_reason == "cancelled":
@@ -350,6 +362,10 @@ class AcpStdioBackend:
             log.warning("Could not read agent sessions: %s", e)
             return None
         if stored is None:
+            return None
+        if stored in self._abandoned:
+            log.info("Not reopening abandoned session %s; starting a new one for %s", stored, conversation)
+            await self._forget(conversation, stored)
             return None
         if not (self._can_resume or self._can_load):
             log.info("Agent can't resume sessions; starting a new one for %s", conversation)
@@ -493,7 +509,7 @@ class AcpStdioBackend:
         if previous is not None and (not previous[2] or previous[:2] == (tool, detail)):
             # a deny holds for anything under that id; an allow only for what was shown
             allowed = previous[2]
-            log.info("Repeat request for call %s: reusing the owner's answer (%s)",
+            log.info("Repeat request for call %s: reusing this turn's earlier answer (%s)",
                      call_id, "allow" if allowed else "deny")
         elif self._ask_permission is not None and conversation is not None:
             ask = asyncio.ensure_future(self._ask_permission(PermissionRequest(
@@ -513,8 +529,10 @@ class AcpStdioBackend:
                 self._asking.get(session_id, set()).discard(ask)
             # into this turn's answers only: an ask that outlived its turn must
             # not leave an answer for the next one
-            if call_id is not None and decided is not None and self._decided.get(session_id) is decided:
+            if (call_id is not None and decided is not None and self._decided.get(session_id) is decided
+                    and allowed is not ALLOW_UNCACHED):
                 decided[call_id] = (tool, detail, bool(allowed))
+            allowed = bool(allowed)
         if session_id in self._cancel_requested:
             return cancelled  # the turn was cancelled while the owner was answering
         # by kind, never by position; never an "always" option

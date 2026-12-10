@@ -23,6 +23,7 @@ from .pairing import (
     PairingFileError,
     PairingStore,
 )
+from .backends import ALLOW_UNCACHED
 from .agent_router import AgentRouter
 from .backends import AgentBackend
 from .signal_client import IncomingMessage, SignalClient
@@ -482,9 +483,10 @@ class Gateway:
             if guest is not None and req.kind and req.kind in guest.tools:
                 log.info("Allowed %s tool once for guest %s in group %s (approved kind), without asking",
                          req.kind, sender, _quoted_name(self._group_names.get(gid)))
-                return True
-            return await self._broker.ask(dataclasses.replace(
-                req, requested_by=f"guest {sender[:8]}"))
+                return ALLOW_UNCACHED  # a repeat of this call is checked again
+            # the prompt goes to the owner's own DM: their number, if known, helps
+            label = (guest.number + ", " if guest is not None and guest.number else "") + sender[:8]
+            return await self._broker.ask(dataclasses.replace(req, requested_by=f"guest {label}"))
         if role is None:  # removed or left mid-turn: the owner decides, knowing that
             return await self._broker.ask(dataclasses.replace(
                 req, requested_by=f"{sender[:8]}, who is no longer heard in this group"))

@@ -629,6 +629,16 @@ def _existing_guest(cfg: Config, store, who: str):
     return g
 
 
+def _warn_broad_kinds(tools) -> None:
+    broad = {"execute": "runs commands", "delete": "removes files",
+             "other": "covers every tool the agent can't classify, including all its MCP tools",
+             "think": "includes starting subagents"}
+    for kind, what in broad.items():
+        if kind in tools:
+            err_console.print(f"[yellow]Warning:[/yellow] {kind} {what}; anyone who can steer this "
+                              "guest's messages gets it without asking you.")
+
+
 def _tools_or_exit(value: str):
     from .guests import parse_tools
     try:
@@ -683,9 +693,7 @@ def guests_add(ctx, who, tools):
     if not cfg.access.owner:
         err_console.print("[yellow]Warning:[/yellow] access.owner is not set, so guests are "
                           "never heard (they need a group the owner is in).")
-    if "execute" in g.tools or "delete" in g.tools:
-        err_console.print("[yellow]Warning:[/yellow] execute and delete let the agent run "
-                          "commands or remove files for anyone who can steer this guest's messages.")
+    _warn_broad_kinds(g.tools)
 
 
 @guests.command("tools")
@@ -707,6 +715,7 @@ def guests_tools(ctx, who, tools):
         sys.exit(1)
     console.print(f"[green]✓[/green] {g.number or g.aci}: approved tools "
                   f"{', '.join(g.tools) or 'none (every tool asks you)'}.")
+    _warn_broad_kinds(g.tools)
 
 
 @guests.command("remove")

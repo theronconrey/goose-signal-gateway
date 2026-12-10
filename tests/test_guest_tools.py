@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from hollerback.backends import PermissionRequest
+from hollerback.backends import ALLOW_UNCACHED, PermissionRequest
 from hollerback.backends.acp_stdio import AcpStdioBackend
 from hollerback.gateway import GROUP_PREFIX, Gateway
 from hollerback.groups import TrustedGroups
@@ -137,8 +137,12 @@ async def test_guest_tool_ask_missing_kind_or_contact_or_owner(tmp_path):
         sub = tmp_path / sender[:4]
         sub.mkdir()
         fake = FakeBackend(hold=True)
-        g, _ = build(sub, fake, tools="edit,read,execute,delete,move,search,think,fetch,other",
-                     trusted=trusted)
+        g, store = build(sub, fake, tools="edit,read,execute,delete,move,search,think,fetch,other",
+                         trusted=trusted)
+        if sender == CONTACT:
+            # also a guest, with every kind: their turn in a trusted group is a
+            # contact's, so it still asks the owner (G6.3 review F2)
+            store.add(CONTACT, None, "edit,read,execute,delete,move,search,think,fetch,other")
         asked = broker_spy(g)
         await running_turn(g, fake, sender)
         conv = GROUP_PREFIX + GID
@@ -159,7 +163,7 @@ async def test_guest_tool_ask_guest_removed_mid_turn(tmp_path):
     asked = broker_spy(g)
     await running_turn(g, fake, GUEST)
     conv = GROUP_PREFIX + GID
-    assert await g._ask_permission(PermissionRequest(conv, "W", "", kind="edit")) is True
+    assert await g._ask_permission(PermissionRequest(conv, "W", "", kind="edit")) is ALLOW_UNCACHED
     assert asked == []
     store.remove(GUEST)
     assert await g._ask_permission(PermissionRequest(conv, "W", "", kind="edit")) is False
@@ -237,3 +241,93 @@ async def test_guest_tool_channel_never_auto_allows(tmp_path):
     # no verdict is produced by the channel itself: only the owner's "yes abcde" can allow
     assert not [o for o in out + list(replies or [])
                 if o.get("method") == "notifications/claude/channel/permission"]
+
+
+# ── review fixes (G6.3 F1, F4, F5, F6) ───────────────────────────────────────
+
+async def test_guest_tool_ask_after_turn_ended(tmp_path):
+    # F1: once a guest's turn is over, a late request is never auto-allowed
+    fake = FakeBackend()
+    g, _ = build(tmp_path, fake, tools="edit")
+    asked = broker_spy(g)
+    conv = GROUP_PREFIX + GID
+    await g._handle(gmsg(GUEST, "quick", 1))
+    await until(lambda: fake.finished)
+    await asyncio.sleep(0.05)
+    assert g._router.turn_sender(conv) is None
+    assert await g._ask_permission(PermissionRequest(conv, "W", "", kind="edit")) is False
+    assert len(asked) == 1
+    await g._router.stop()
+
+
+async def test_guest_tool_auto_repeat_is_checked_again(tmp_path, agent_log, caplog):
+    # F5: the backend doesn't reuse an automatic allow for a repeat of the call
+    import logging
+    g, _ = build(tmp_path, real_backend(tmp_path), tools="edit")
+    await asyncio.wait_for(g._router.start(), 30)
+    try:
+        with caplog.at_level(logging.INFO, logger="hollerback.gateway"):
+            await g._handle(gmsg(GUEST, "ask-twice", 1))
+            await until(lambda: len(agent_log("answer")) == 2)
+        assert [a["picked"] for a in agent_log("answer")] == ["opt-allow", "opt-allow"]
+        assert sum("Allowed edit tool once for guest" in r.getMessage() for r in caplog.records) == 2
+        g._signal.send.assert_not_called()
+    finally:
+        await g._router.stop()
+
+
+async def test_guest_tool_ask_abandoned_session_not_reused(tmp_path, agent_log):
+    # F4: a turn abandoned while the agent still works on it: its session is
+    # never used again, so a late request can't be taken for the next turn
+    backend = real_backend(tmp_path)
+    await backend.start()
+    try:
+        first = await backend.prompt("c1", "session")
+        t = asyncio.create_task(backend.prompt("c1", "hang"))
+        await until(lambda: backend._collecting)
+        [sid] = backend._collecting
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+        assert sid in backend._abandoned and "c1" not in backend._sessions
+        assert backend._conversation_of.get(sid) is None
+        second = await backend.prompt("c1", "session")
+        assert second != first
+    finally:
+        await backend.close()
+
+
+async def test_guest_tool_ask_prompt_names_guest_number(tmp_path):
+    # F6: the owner's own DM may show the guest's number when it is known
+    fake = FakeBackend(hold=True)
+    g, store = build(tmp_path, fake, tools="read")
+    store.add(GUEST, "+15550003333", "read")
+    asked = broker_spy(g)
+    await running_turn(g, fake, GUEST)
+    await g._ask_permission(PermissionRequest(GROUP_PREFIX + GID, "W", "", kind="edit"))
+    assert asked[0].requested_by == "guest +15550003333, cccccccc"
+    for gate in fake.gates.values():
+        gate.set()
+    await g._router.stop()
+
+
+def test_guest_tool_ask_broad_kinds_warned(tmp_path):
+    from click.testing import CliRunner
+    from hollerback.cli import cli
+    from hollerback.config import Config, save_config
+    from hollerback.signal_client import SignalClient
+    cfg = Config()
+    cfg.daemon.account = ACCOUNT
+    cfg.access.owner = OWNER
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    cfg.guests.storage = tmp_path / "guests.json"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    import unittest.mock as um
+    with um.patch.object(SignalClient, "fetch_own_aci", AsyncMock(return_value=OWN_ACI)):
+        r = CliRunner().invoke(cli, ["--config", str(path), "guests", "add", GUEST, "--tools", "read,other"])
+        assert r.exit_code == 0 and "all its MCP tools" in " ".join(r.output.split())
+        r = CliRunner().invoke(cli, ["--config", str(path), "guests", "tools", GUEST, "think"])
+        assert r.exit_code == 0 and "subagents" in " ".join(r.output.split())

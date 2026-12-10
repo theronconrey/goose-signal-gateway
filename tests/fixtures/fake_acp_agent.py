@@ -231,7 +231,7 @@ class FakeAgent:
                 title, raw = next(calls)
                 resp = await self.conn.request_permission(
                     session_id=session_id,
-                    tool_call=ToolCallUpdate(tool_call_id="same-call", title=title, raw_input=raw),
+                    tool_call=ToolCallUpdate(tool_call_id="same-call", title=title, raw_input=raw, kind="edit"),
                     options=[PermissionOption(option_id="opt-allow", name="Allow", kind="allow_once"),
                              PermissionOption(option_id="opt-reject", name="Reject", kind="reject_once")])
                 picked = getattr(resp.outcome, "option_id", None) or resp.outcome.outcome

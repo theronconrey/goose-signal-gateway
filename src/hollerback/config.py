@@ -231,6 +231,7 @@ class AgentConfig:
     url: str | None = None
     secret: str | None = None
     discover: bool = False
+    tls_cert: str | None = None  # for wss://; default ~/.config/goose/tls/server.pem
 
 
 @dataclass
@@ -367,6 +368,9 @@ def _agent(ag: dict) -> AgentConfig:
         raise ValueError(f"agent.url must be a ws:// or wss:// URL, got {url!r}")
     if secret is not None and not isinstance(secret, str):
         raise ValueError("agent.secret must be a string (quote it in config.yaml)")
+    tls_cert = ag.get("tls_cert")
+    if tls_cert is not None and not isinstance(tls_cert, str):
+        raise ValueError(f"agent.tls_cert must be a path, got {tls_cert!r}")
     if not isinstance(discover, bool):
         raise ValueError(f"agent.discover must be true or false, got {discover!r}")
     if backend == "acp-goose" and not url and not discover:
@@ -378,7 +382,7 @@ def _agent(ag: dict) -> AgentConfig:
                        permission_mode=mode, permission_timeout=float(timeout),
                        sessions_file=Path(os.path.expanduser(sessions_file)) if sessions_file
                        else _STATE / "agent-sessions.json",
-                       url=url, secret=secret, discover=discover)
+                       url=url, secret=secret, discover=discover, tls_cert=tls_cert)
 
 
 def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
@@ -424,6 +428,7 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "url": config.agent.url,
             "secret": config.agent.secret,
             "discover": config.agent.discover,
+            "tls_cert": config.agent.tls_cert,
         },
         "home_conversation": config.home_conversation,
     }

@@ -69,6 +69,7 @@ def build_backend(agent_cfg, ask_permission: PermissionCallback | None = None,
         from ..session_map import SessionStore
         from .acp_goose import AcpGooseBackend
         return AcpGooseBackend(url=agent_cfg.url, secret=agent_cfg.secret, discover=agent_cfg.discover,
+                               tls_cert=agent_cfg.tls_cert,
                                cwd=agent_cfg.cwd, ask_permission=ask_permission,
                                permission_mode=agent_cfg.permission_mode,
                                session_store=SessionStore(agent_cfg.sessions_file), namespace=namespace)

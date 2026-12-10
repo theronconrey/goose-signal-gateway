@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import ssl
 from pathlib import Path
 
 from acp import connect_to_agent
@@ -22,6 +23,9 @@ from .acp_stdio import AcpStdioBackend, _Client
 log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 3284
+# goose serve --tls (Goose Desktop's own server) uses this self-signed
+# certificate; Desktop trusts it by pinning, hollerback by loading it
+GOOSE_TLS_CERT = Path.home() / ".config" / "goose" / "tls" / "server.pem"
 CONNECTION_POLL = 0.25
 # goose serve 1.62 offers modes auto (never asks), approve and smart_approve;
 # approve asks before every tool, so requests reach the owner's phone
@@ -35,7 +39,7 @@ class GooseAuthError(RuntimeError):
 
 class AcpGooseBackend(AcpStdioBackend):
     def __init__(self, url: str | None = None, secret: str | None = None, discover: bool = False,
-                 proc_root: Path = Path("/proc"), **kwargs):
+                 proc_root: Path = Path("/proc"), tls_cert: str | Path | None = None, **kwargs):
         if kwargs.get("permission_mode") is None:
             kwargs["permission_mode"] = GOOSE_PERMISSION_MODE
         if not url and not discover:
@@ -46,6 +50,7 @@ class AcpGooseBackend(AcpStdioBackend):
         self._secret = secret
         self._discover = discover
         self._proc_root = proc_root
+        self._tls_cert = Path(tls_cert).expanduser() if tls_cert else GOOSE_TLS_CERT
 
     def _label(self) -> str:
         return f"goose serve at {self._target_url or self._url}"
@@ -53,7 +58,6 @@ class AcpGooseBackend(AcpStdioBackend):
     _target_url: str | None = None
 
     async def _open(self, stack: contextlib.AsyncExitStack):
-        from acp.ws.client import create_websocket_stream
         from websockets.exceptions import InvalidStatus
 
         url, secret = self._url, self._secret
@@ -69,7 +73,7 @@ class AcpGooseBackend(AcpStdioBackend):
             ws_log.setLevel(logging.INFO)
         headers = {"X-Secret-Key": secret} if secret else {}
         try:
-            transport = await asyncio.wait_for(create_websocket_stream(url, headers=headers), 30)
+            transport = await asyncio.wait_for(self._connect(url, headers), 30)
         except InvalidStatus as e:
             status = getattr(getattr(e, "response", None), "status_code", None)
             if status in (401, 403):
@@ -85,6 +89,20 @@ class AcpGooseBackend(AcpStdioBackend):
         exited = asyncio.Event()
         self._watch = [asyncio.create_task(self._watch_connection(conn, exited))]
         return conn, None, exited
+
+    async def _connect(self, url: str, headers: dict[str, str]):
+        """The SDK's WebSocket transport, opened with our TLS settings: for
+        wss:// the system CAs plus goose's own certificate, when present."""
+        from acp.ws.client import _WebSocketTransport
+        from websockets.asyncio.client import connect as ws_connect
+        kwargs = {}
+        if url.startswith("wss://"):
+            ctx = ssl.create_default_context()
+            if self._tls_cert.is_file():
+                ctx.load_verify_locations(cafile=str(self._tls_cert))
+            kwargs["ssl"] = ctx
+        connection = await ws_connect(url, additional_headers=headers or None, **kwargs)
+        return _WebSocketTransport(connection)
 
     async def _watch_connection(self, conn, exited: asyncio.Event) -> None:
         inner = getattr(conn, "_conn", None)

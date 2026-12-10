@@ -247,3 +247,77 @@ def test_acp_goose_connection_errors_include_ws_close():
     from websockets.exceptions import ConnectionClosed
     from hollerback.backends.acp_stdio import CONNECTION_ERRORS
     assert ConnectionClosed in CONNECTION_ERRORS and ConnectionError in CONNECTION_ERRORS
+
+
+# ── TLS: Goose Desktop's own goose serve runs with --tls and a self-signed cert ──
+
+def _self_signed(tmp_path):
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "goosed localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+                           critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = tmp_path / "server.pem", tmp_path / "server.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return cert_path, key_path
+
+
+@pytest.fixture
+async def goose_serve_tls(tmp_path):
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.routing import WebSocketRoute
+    from acp.ws.server import handle_websocket
+
+    async def acp(ws):
+        if ws.headers.get("x-secret-key") != SECRET:
+            await ws.close(code=1008)
+            return
+        await handle_websocket(fake_agent.FakeAgent(), ws)
+
+    cert, key = _self_signed(tmp_path)
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(Starlette(routes=[WebSocketRoute("/acp", acp)]), host="127.0.0.1",
+                                           port=port, log_level="warning", ws="websockets-sansio",
+                                           ssl_certfile=str(cert), ssl_keyfile=str(key)))
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            break
+        await asyncio.sleep(0.02)
+    yield f"wss://127.0.0.1:{port}/acp", cert
+    server.should_exit = True
+    await asyncio.wait_for(task, 10)
+
+
+async def test_acp_goose_sends_secret_tls_with_goose_cert(goose_serve_tls, tmp_path):
+    url, cert = goose_serve_tls
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path, tls_cert=cert)
+    await asyncio.wait_for(b.start(), 10)
+    try:
+        assert await asyncio.wait_for(b.prompt("aci-1", "hello"), 10) == "echo: hello"
+    finally:
+        await b.close()
+
+
+async def test_acp_goose_sends_secret_tls_untrusted_cert_refused(goose_serve_tls, tmp_path):
+    # without goose's certificate the self-signed server is not trusted
+    import ssl
+    url, _ = goose_serve_tls
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path, tls_cert=tmp_path / "missing.pem")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        await asyncio.wait_for(b.start(), 10)
+    await b.close()

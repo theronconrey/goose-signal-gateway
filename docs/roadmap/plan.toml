@@ -1471,3 +1471,6 @@ title = "If the own-ACI lookup keeps failing, its warning repeats on every event
 
 [[backlog]]
 title = "Removing the gateway's @mention from mid-sentence leaves a double space in the text handed on ('to  can'); collapse it (found in the G5.GATE live check)"
+
+[[backlog]]
+title = "Guest groups stay open for MCP/channel sends until the guest's message leaves the buffer (500 newer or restart); consider a recency window, e.g. 24 h on the entry timestamp (G6.2 review)"

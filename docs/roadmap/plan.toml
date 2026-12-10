@@ -1020,48 +1020,207 @@ paths = ["src", "tests", "pyproject.toml"]
   desc = "the next milestone has been chosen with the owner and detailed"
 
 # ============================================================== M5
+# Owner decisions (docs/roadmap/decisions/groups.md): in a trusted group only
+# trusted contacts are heard, and only when they address the gateway (@mention,
+# reply to its message, or the configured prefix).
 
 [[goal]]
 id = "G5.0"
 milestone = "M5"
 title = "Detail M5"
-outcome = "M5 goals have concrete checks; the owner has decided who in a trusted group may drive an agent and when the agent answers in a group; the owner has approved the plan."
-draft = true
+outcome = "M5 goals have concrete checks; the owner's two group decisions are recorded in decisions/groups.md; the owner has approved the plan."
+review = "none"
+paths = ["docs/roadmap/plan.toml", "docs/roadmap/decisions/groups.md"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "M5 has no draft goals left"
+  run = "python3 scripts/gate.py lint --no-drafts-in M5"
+
+  [[goal.check]]
+  id = "decisions"
+  desc = "the group decisions are recorded"
+  run = "grep -q 'Only trusted contacts' docs/roadmap/decisions/groups.md && grep -q 'Only when addressed' docs/roadmap/decisions/groups.md"
+
+  [[goal.check]]
+  id = "owner-ok"
+  kind = "manual"
+  desc = "the owner approved the detailed M5 plan"
 
 [[goal]]
 id = "G5.1"
 milestone = "M5"
 title = "Group messages are recognised, not treated as DMs"
-outcome = "The SSE parser reads a message's group (groupInfo / groupV2) into the event. A message in a group is never handled as a DM from its sender: no pairing code is ever sent to a group member, and messages from groups that are not trusted are dropped without a reply. Fixes the G1.7 review finding."
-draft = true
+outcome = "parse_envelope reads a message's group (dataMessage.groupInfo.groupId) into IncomingMessage.group_id, plus the mentions and quoted author needed by G5.2. A group message is never handled as a DM from its sender: it never triggers a pairing code, and until groups can be trusted (G5.2) every group message is dropped without a reply or read receipt. Fixes the G1.7 review finding."
+depends = ["G5.0"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "parse"
+  desc = "test *group_envelope_parsed*: group id, mentions and quote author are read; a DM has group_id None"
+  run = "uv run pytest -q -k group_envelope_parsed"
+
+  [[goal.check]]
+  id = "no-pairing"
+  desc = "test *group_never_pairs*: a group message from an unknown sender sends nothing and is not buffered"
+  run = "uv run pytest -q -k group_never_pairs"
+
+  [[goal.check]]
+  id = "not-dm"
+  desc = "test *group_not_handled_as_dm*: a group message from a trusted contact is not buffered as a DM and gets no read receipt"
+  run = "uv run pytest -q -k group_not_handled_as_dm"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G5.2"
 milestone = "M5"
-title = "Trusted groups: config and CLI"
-outcome = "The owner can list the groups the Signal account is in and trust or untrust a group from the CLI (stored in config.yaml). Only messages from trusted groups, from senders allowed by the owner's chosen rule, are buffered. Revoking trust takes effect without a restart."
-draft = true
+title = "Trusted groups: config, CLI and the who/when rules"
+outcome = "access.trusted_groups lists trusted group ids and access.group_prefix optionally sets a prefix. `hollerback groups list` shows the account's groups (id, name, trusted or not); `hollerback groups trust <id>` and `untrust <id>` edit the config. A group message is buffered only if the group is trusted, the sender is trusted on their own, and the message addresses the gateway (@mention of its account, a reply to its message, or the prefix, which is stripped). Untrusting a group takes effect for the running gateway without a restart."
+depends = ["G5.1"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "cli"
+  desc = "test *groups_cli*: list marks trusted groups; trust and untrust edit config.yaml and refuse unknown ids"
+  run = "uv run pytest -q -k groups_cli"
+
+  [[goal.check]]
+  id = "who"
+  desc = "test *group_member_rule*: in a trusted group, an untrusted member's addressed message is dropped silently; a trusted contact's is buffered"
+  run = "uv run pytest -q -k group_member_rule"
+
+  [[goal.check]]
+  id = "when"
+  desc = "test *group_addressed_rule*: unaddressed messages are dropped; a mention of the gateway, a reply to its message and the prefix are each accepted; a mention of someone else is not"
+  run = "uv run pytest -q -k group_addressed_rule"
+
+  [[goal.check]]
+  id = "untrusted-group"
+  desc = "test *untrusted_group_dropped*: an addressed message from a trusted contact in an untrusted group is dropped silently"
+  run = "uv run pytest -q -k untrusted_group_dropped"
+
+  [[goal.check]]
+  id = "revoke"
+  desc = "test *group_untrust_live*: after `groups untrust`, the running gateway drops that group's messages without a restart"
+  run = "uv run pytest -q -k group_untrust_live"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G5.3"
 milestone = "M5"
 title = "MCP tools handle groups"
-outcome = "get_messages marks each message with its conversation (DM or group, with the group's name); an MCP agent can reply into a trusted group and cannot send to an untrusted one; a tool lists the trusted groups."
-draft = true
+outcome = "get_messages marks each message with group_id and group_name (None for a DM) and can filter by group_id. A send_group_message tool replies into a trusted group and refuses any other group. list_signal_groups lists the trusted groups. The DM tools behave as before."
+depends = ["G5.2"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "get"
+  desc = "test *mcp_get_messages_groups*: group fields are set, DMs have none, the group_id filter works"
+  run = "uv run pytest -q -k mcp_get_messages_groups"
+
+  [[goal.check]]
+  id = "send"
+  desc = "test *mcp_send_group*: sending to a trusted group calls signal-cli with groupId; an untrusted or unknown group is refused without sending"
+  run = "uv run pytest -q -k mcp_send_group"
+
+  [[goal.check]]
+  id = "list"
+  desc = "test *mcp_list_groups*: only trusted groups are listed, with names"
+  run = "uv run pytest -q -k mcp_list_groups"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
 
 [[goal]]
 id = "G5.4"
 milestone = "M5"
 title = "Claude Code channel and agent backends in groups"
-outcome = "Group messages reach the Claude Code channel and ACP agents with the group named, and replies go back to the group. Each group is its own agent conversation (own session, own busy queue). Permission requests raised by a group conversation go only to the owner's DM, never to the group."
-draft = true
+outcome = "Group messages reach the Claude Code channel and agent backends with the group named, and replies go back to the group. Each group is its own agent conversation (own session, own busy queue). Before each turn and each reply, the group and the sender are re-checked as trusted. Permission requests from a group conversation go only to the owner's DM. The README documents groups and an 'Upgrading from 0.3.1 to 0.4.0' section."
+depends = ["G5.3"]
+paths = ["src/hollerback", "tests", "README.md"]
+
+  [[goal.check]]
+  id = "channel"
+  desc = "test *channel_group*: a group message is pushed with the group named and the reply tool sends to the group"
+  run = "uv run pytest -q -k channel_group"
+
+  [[goal.check]]
+  id = "agent"
+  desc = "test *agent_group_conversation*: each group gets its own session, separate from the sender's DM; the reply goes to the group"
+  run = "uv run pytest -q -k agent_group_conversation"
+
+  [[goal.check]]
+  id = "permission"
+  desc = "test *agent_group_permission*: a permission request from a group conversation is sent to the owner's DM and nothing goes to the group"
+  run = "uv run pytest -q -k agent_group_permission"
+
+  [[goal.check]]
+  id = "recheck"
+  desc = "test *agent_group_untrusted_before_reply*: if the group is untrusted mid-turn, the reply is not sent"
+  run = "uv run pytest -q -k agent_group_untrusted_before_reply"
+
+  [[goal.check]]
+  id = "docs"
+  desc = "README has the groups section and the 0.4.0 upgrade notes"
+  run = "grep -q 'Upgrading from 0.3.1 to 0.4.0' README.md && grep -q 'groups trust' README.md"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "in a real trusted Signal group with an agent backend: an addressed message from the owner is answered in the group, and a tool approval prompt arrives in the owner's DM, not the group"
 
 [[goal]]
 id = "G5.GATE"
 milestone = "M5"
 title = "M5 exit gate"
 outcome = "All M5 goals closed, a full regression sweep passes at one commit, 0.4.0 built, tagged, released on GitHub and published to PyPI, live checked in a real Signal group, the next milestone rolled."
-draft = true
+depends = ["G5.1", "G5.2", "G5.3", "G5.4"]
+paths = ["src", "tests", "pyproject.toml", "README.md"]
+
+  [[goal.check]]
+  id = "verify"
+  desc = "all other M5 goals closed and none regressed"
+  run = "python3 scripts/gate.py verify --milestone M5 --exclude G5.GATE"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "version"
+  desc = "version bumped"
+  run = "grep -q '^version = \"0.4.0\"' pyproject.toml"
+
+  [[goal.check]]
+  id = "build"
+  desc = "sdist and wheel build"
+  run = "uv build --out-dir \"$(mktemp -d)\""
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "the 0.4.0 build runs as the owner's gateway in a real Signal group: an untrusted member gets nothing, an unaddressed message is ignored, an addressed message from the owner is answered in the group"
+
+  [[goal.check]]
+  id = "roll"
+  kind = "manual"
+  desc = "the next milestone has been chosen with the owner and detailed"
 
 # ============================================================== M6 (parked)
 

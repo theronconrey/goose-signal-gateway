@@ -314,10 +314,35 @@ async def test_acp_goose_sends_secret_tls_with_goose_cert(goose_serve_tls, tmp_p
 
 
 async def test_acp_goose_sends_secret_tls_untrusted_cert_refused(goose_serve_tls, tmp_path):
-    # without goose's certificate the self-signed server is not trusted
-    import ssl
+    # with a different (existing) certificate the self-signed server is not trusted
+    from hollerback.backends.acp_goose import GooseTLSError
     url, _ = goose_serve_tls
-    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path, tls_cert=tmp_path / "missing.pem")
-    with pytest.raises(ssl.SSLCertVerificationError):
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other, _ = _self_signed(other_dir)
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path, tls_cert=other)
+    with pytest.raises(GooseTLSError, match=f"tried the system CAs and {other}"):
+        await asyncio.wait_for(b.start(), 10)
+    await b.close()
+
+
+async def test_acp_goose_sends_secret_tls_missing_configured_cert(goose_serve_tls, tmp_path):
+    # review F4: a configured certificate path that doesn't exist is an error naming it
+    from hollerback.backends.acp_goose import GooseTLSError
+    url, _ = goose_serve_tls
+    missing = tmp_path / "typo.pem"
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path, tls_cert=missing)
+    with pytest.raises(GooseTLSError, match=f"agent.tls_cert {missing} does not exist"):
+        await asyncio.wait_for(b.start(), 10)
+    await b.close()
+
+
+async def test_acp_goose_sends_secret_tls_malformed_cert(goose_serve_tls, tmp_path):
+    from hollerback.backends.acp_goose import GooseTLSError
+    url, _ = goose_serve_tls
+    bad = tmp_path / "bad.pem"
+    bad.write_text("not a certificate")
+    b = AcpGooseBackend(url=url, secret=SECRET, cwd=tmp_path, tls_cert=bad)
+    with pytest.raises(GooseTLSError, match=f"can't load the TLS certificate {bad}"):
         await asyncio.wait_for(b.start(), 10)
     await b.close()

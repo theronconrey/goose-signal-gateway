@@ -37,6 +37,10 @@ class GooseAuthError(RuntimeError):
     """goose serve refused the secret: a configuration problem, not retried."""
 
 
+class GooseTLSError(RuntimeError):
+    """The goose serve certificate can't be verified, or agent.tls_cert is unusable."""
+
+
 class AcpGooseBackend(AcpStdioBackend):
     def __init__(self, url: str | None = None, secret: str | None = None, discover: bool = False,
                  proc_root: Path = Path("/proc"), tls_cert: str | Path | None = None, **kwargs):
@@ -50,6 +54,8 @@ class AcpGooseBackend(AcpStdioBackend):
         self._secret = secret
         self._discover = discover
         self._proc_root = proc_root
+        # an explicitly configured certificate must exist; goose's default is optional
+        self._tls_cert_configured = tls_cert is not None
         self._tls_cert = Path(tls_cert).expanduser() if tls_cert else GOOSE_TLS_CERT
 
     def _label(self) -> str:
@@ -96,12 +102,26 @@ class AcpGooseBackend(AcpStdioBackend):
         from acp.ws.client import _WebSocketTransport
         from websockets.asyncio.client import connect as ws_connect
         kwargs = {}
+        cert_used = None
         if url.startswith("wss://"):
             ctx = ssl.create_default_context()
             if self._tls_cert.is_file():
-                ctx.load_verify_locations(cafile=str(self._tls_cert))
+                try:
+                    ctx.load_verify_locations(cafile=str(self._tls_cert))
+                except ssl.SSLError as e:
+                    raise GooseTLSError(f"can't load the TLS certificate {self._tls_cert}: {e}") from None
+                cert_used = self._tls_cert
+            elif self._tls_cert_configured:
+                raise GooseTLSError(f"agent.tls_cert {self._tls_cert} does not exist")
             kwargs["ssl"] = ctx
-        connection = await ws_connect(url, additional_headers=headers or None, **kwargs)
+        try:
+            connection = await ws_connect(url, additional_headers=headers or None, **kwargs)
+        except ssl.SSLCertVerificationError as e:
+            raise GooseTLSError(
+                f"goose serve at {url} presented a certificate that isn't trusted ({e.verify_message}); "
+                + (f"tried the system CAs and {cert_used}" if cert_used else
+                   f"only the system CAs were tried ({self._tls_cert} not found)")
+                + "; set agent.tls_cert to the server's certificate") from None
         return _WebSocketTransport(connection)
 
     async def _watch_connection(self, conn, exited: asyncio.Event) -> None:

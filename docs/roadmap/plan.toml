@@ -58,6 +58,11 @@ status = "active"
 
 [[milestone]]
 id = "M6"
+title = "Guests: people the owner trusts only in shared groups, with approved tools, released as 0.5.0"
+status = "planned"
+
+[[milestone]]
+id = "M7"
 title = "Upstream Signal adapter for Goose's gateway"
 status = "parked"
 
@@ -1222,13 +1227,228 @@ paths = ["src", "tests", "pyproject.toml", "README.md"]
   kind = "manual"
   desc = "the next milestone has been chosen with the owner and detailed"
 
-# ============================================================== M6 (parked)
+# ============================================================== M6
+
+[[goal]]
+id = "G6.0"
+milestone = "M6"
+title = "Detail M6"
+outcome = "M6 goals have concrete checks; the owner's guest decisions are recorded in decisions/guests.md; the owner has approved the plan."
+review = "none"
+paths = ["docs/roadmap/plan.toml", "docs/roadmap/decisions/guests.md"]
+
+  [[goal.check]]
+  id = "lint"
+  desc = "M6 has no draft goals left"
+  run = "python3 scripts/gate.py lint --no-drafts-in M6"
+
+  [[goal.check]]
+  id = "decisions"
+  desc = "the guest decisions are recorded"
+  run = "grep -q 'Never in direct messages' docs/roadmap/decisions/guests.md && grep -q 'Only where the owner is' docs/roadmap/decisions/guests.md && grep -q 'Other tools ask the owner' docs/roadmap/decisions/guests.md"
+
+  [[goal.check]]
+  id = "owner-ok"
+  kind = "manual"
+  desc = "the owner approved the detailed M6 plan"
 
 [[goal]]
 id = "G6.1"
 milestone = "M6"
-title = "Signal adapter for Goose's built-in gateway"
-outcome = "Implement goose::gateway::Gateway for Signal (via signal-cli) upstream. Parked: Goose-only, does not serve the multi-harness goal. Revisit if M3 stalls."
+title = "Guest store and CLI"
+outcome = "A guest is a Signal account (keyed by ACI) with a list of approved tool kinds (ACP ToolKind: read, edit, delete, move, search, execute, think, fetch, other). Guests live in guests.json (0600, atomic writes, re-read when it changes, fail closed: unreadable means no guests). `hollerback guests add <number-or-aci> --tools read,search`, `guests list`, `guests tools <who> <kinds>` and `guests remove <who>` manage them; a number is resolved to an ACI through signal-cli and refused if it can't be. Unknown tool kinds are refused. Guests are never DM-trusted: TrustPolicy does not read guests.json."
+depends = ["G6.0"]
+paths = ["src/hollerback", "tests"]
+
+  [[goal.check]]
+  id = "store"
+  desc = "test *guest_store*: add/remove/tools round-trip, 0600, atomic, live re-read, fail closed on a corrupt file, unknown kinds refused"
+  run = "uv run pytest -q -k guest_store"
+
+  [[goal.check]]
+  id = "cli"
+  desc = "test *guest_cli*: add by number resolves to an ACI (refused if unresolvable), list shows tools, remove takes effect for a running gateway"
+  run = "uv run pytest -q -k guest_cli"
+
+  [[goal.check]]
+  id = "not-dm"
+  desc = "test *guest_not_dm*: a guest's direct message is handled exactly as an untrusted sender's (pairing code under pairing, dropped under allowlist), and guests never appear in list_signal_contacts"
+  run = "uv run pytest -q -k guest_not_dm"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G6.2"
+milestone = "M6"
+title = "Guests are heard in groups the owner is in"
+outcome = "A group message from a guest is heard when it addresses the gateway and the owner (access.owner) is a current member of that group, checked through signal-cli listGroups members with a short cache and fail closed (lookup error, no owner configured, or owner not listed: dropped silently). access.trusted_groups is not needed for guests. Contacts and the owner keep the M5 rules. Guest entries carry role 'guest' in the buffer, get_messages, /events and the channel meta, and the agent prompt names them as a guest. Leaving the group, the owner leaving, or removing the guest takes effect at read time and before each agent turn and reply."
+depends = ["G6.1"]
+paths = ["src/hollerback", "tests", "README.md"]
+
+  [[goal.check]]
+  id = "heard"
+  desc = "test *guest_group_heard*: addressed guest message in a group with the owner is buffered and reaches the agent; unaddressed is dropped"
+  run = "uv run pytest -q -k guest_group_heard"
+
+  [[goal.check]]
+  id = "owner-member"
+  desc = "test *guest_owner_member*: dropped silently when the owner is not a member, no owner is set, or the member lookup fails"
+  run = "uv run pytest -q -k guest_owner_member"
+
+  [[goal.check]]
+  id = "recheck"
+  desc = "test *guest_recheck*: guest removed, or owner no longer a member, withholds buffered entries and skips queued turns and replies"
+  run = "uv run pytest -q -k guest_recheck"
+
+  [[goal.check]]
+  id = "role"
+  desc = "test *guest_role*: role is 'guest' on MCP, /events and channel entries for guests and absent or 'contact'/'owner' otherwise"
+  run = "uv run pytest -q -k guest_role"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G6.3"
+milestone = "M6"
+title = "Approved tools run for guests; other tools ask the owner"
+outcome = "With an agent backend, a permission request during a guest's turn is allowed once, without asking, when its tool kind is in that guest's approved list (re-read at request time); otherwise it goes to the owner's DM as today, naming the guest and the group. Never 'allow always'. Requests in the owner's or a contact's turns are unchanged. Every automatic allow is logged with guest, group and tool. The Claude Code channel and MCP clients get no automatic approvals (their permission prompts are not tied to one sender's turn): the owner decides as today."
+depends = ["G6.2"]
+paths = ["src/hollerback", "tests", "README.md"]
+
+  [[goal.check]]
+  id = "auto"
+  desc = "test *guest_tool_auto*: an approved kind in a guest's turn is answered allow_once with no owner prompt and is logged"
+  run = "uv run pytest -q -k guest_tool_auto"
+
+  [[goal.check]]
+  id = "ask"
+  desc = "test *guest_tool_ask*: an unlisted kind, a missing kind, or a guest removed mid-turn goes to the owner's DM; a contact's or the owner's turn never auto-allows"
+  run = "uv run pytest -q -k guest_tool_ask"
+
+  [[goal.check]]
+  id = "channel"
+  desc = "test *guest_tool_channel*: channel permission requests are never auto-allowed for guests"
+  run = "uv run pytest -q -k guest_tool_channel"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "a real guest in a group with the owner: an approved tool runs without a prompt, an unapproved one prompts the owner in DM"
+
+[[goal]]
+id = "G6.4"
+milestone = "M6"
+title = "Guest requests from a group"
+outcome = "An unknown member who addresses the gateway in a group the owner is in triggers one DM to the owner with a code: `guest <code> <kinds>` makes them a guest with those tools, `no <code>` declines. Nothing is posted in the group and the requester gets no reply. Requests are rate-limited per person and per group, expire, and only the owner's DM answers count. Contacts and existing guests never trigger a request. Member-chosen text (profile name, group name) is flattened and capped in the prompt; phone numbers are not shown."
+depends = ["G6.2"]
+paths = ["src/hollerback", "tests", "README.md"]
+
+  [[goal.check]]
+  id = "request"
+  desc = "test *guest_request*: an addressed message from an unknown member sends one owner DM; nothing goes to the group"
+  run = "uv run pytest -q -k guest_request"
+
+  [[goal.check]]
+  id = "answer"
+  desc = "test *guest_request_answer*: `guest <code> read` adds the guest with those kinds; `no <code>` declines; wrong code, expired code, a non-owner or a group message never decides"
+  run = "uv run pytest -q -k guest_request_answer"
+
+  [[goal.check]]
+  id = "limits"
+  desc = "test *guest_request_limits*: repeat requests are rate-limited per person and group; prompt text is flattened and has no phone number"
+  run = "uv run pytest -q -k guest_request_limits"
+
+  [[goal.check]]
+  id = "docs"
+  desc = "README documents guests and upgrading to 0.5.0"
+  run = "grep -q '## Guests' README.md && grep -q 'Upgrading from 0.4.0 to 0.5.0' README.md"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+[[goal]]
+id = "G6.GATE"
+milestone = "M6"
+title = "M6 exit gate"
+outcome = "All M6 goals closed, a full regression sweep passes at one commit, 0.5.0 built, tagged, released on GitHub and published to PyPI, live checked with a real guest, the next milestone rolled."
+depends = ["G6.1", "G6.2", "G6.3", "G6.4"]
+paths = ["src", "tests", "pyproject.toml", "README.md"]
+
+  [[goal.check]]
+  id = "verify"
+  desc = "all other M6 goals closed and none regressed"
+  run = "python3 scripts/gate.py verify --milestone M6 --exclude G6.GATE"
+
+  [[goal.check]]
+  id = "tests"
+  desc = "full suite passes"
+  run = "uv run pytest -q"
+
+  [[goal.check]]
+  id = "version"
+  desc = "version bumped"
+  run = "grep -q '^version = \"0.5.0\"' pyproject.toml"
+
+  [[goal.check]]
+  id = "build"
+  desc = "sdist and wheel build"
+  run = "uv build --out-dir \"$(mktemp -d)\""
+
+  [[goal.check]]
+  id = "live"
+  kind = "manual"
+  desc = "the 0.5.0 build as the owner's gateway, with a second real person: their group request reaches the owner's DM, once a guest they are heard in a group with the owner, an approved tool runs without a prompt, their DM gets no agent, and removing them silences them"
+
+  [[goal.check]]
+  id = "roll"
+  kind = "manual"
+  desc = "the next milestone has been chosen with the owner and detailed"
+
+# ============================================================== M7 (parked)
+# Owner (2026-12-10): parked as proposed, to pick up shortly. Upstream
+# (github.com/aaif-goose/goose) requires an owner-written issue to reach
+# Ready before any code or PR; gateways are experimental there and Telegram
+# is the only adapter. Target upstream main, not 1.45.0.
+
+[[goal]]
+id = "G7.0"
+milestone = "M7"
+title = "Upstream issue filed by the owner and Ready"
+outcome = "The owner files the issue in their own words (Claude drafts only a fact list). Done when it reaches Ready on the Goose Issues board; if it is declined, M7 stops here and the plan is rolled."
+draft = true
+
+[[goal]]
+id = "G7.1"
+milestone = "M7"
+title = "Signal adapter in a Goose fork"
+outcome = "goose::gateway::Gateway for Signal over a user-run signal-cli daemon (SSE in, JSON-RPC out), a create_gateway arm and CLI flags, against upstream main; cargo fmt, clippy -D warnings and tests with a mocked signal-cli pass."
+draft = true
+
+[[goal]]
+id = "G7.2"
+milestone = "M7"
+title = "Upstream PR"
+outcome = "PR linked to the Ready issue, its verification plan carried out, every review comment addressed."
+draft = true
+
+[[goal]]
+id = "G7.GATE"
+milestone = "M7"
+title = "M7 exit gate"
+outcome = "Live: Signal to `goose gateway start signal` with the owner; next milestone rolled."
 draft = true
 
 # ============================================================== backlog

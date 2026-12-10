@@ -53,6 +53,11 @@ status = "active"
 
 [[milestone]]
 id = "M5"
+title = "Group messages: trusted Signal groups reach agents, released as 0.4.0"
+status = "planned"
+
+[[milestone]]
+id = "M6"
 title = "Upstream Signal adapter for Goose's gateway"
 status = "parked"
 
@@ -1014,11 +1019,55 @@ paths = ["src", "tests", "pyproject.toml"]
   kind = "manual"
   desc = "the next milestone has been chosen with the owner and detailed"
 
-# ============================================================== M5 (parked)
+# ============================================================== M5
+
+[[goal]]
+id = "G5.0"
+milestone = "M5"
+title = "Detail M5"
+outcome = "M5 goals have concrete checks; the owner has decided who in a trusted group may drive an agent and when the agent answers in a group; the owner has approved the plan."
+draft = true
 
 [[goal]]
 id = "G5.1"
 milestone = "M5"
+title = "Group messages are recognised, not treated as DMs"
+outcome = "The SSE parser reads a message's group (groupInfo / groupV2) into the event. A message in a group is never handled as a DM from its sender: no pairing code is ever sent to a group member, and messages from groups that are not trusted are dropped without a reply. Fixes the G1.7 review finding."
+draft = true
+
+[[goal]]
+id = "G5.2"
+milestone = "M5"
+title = "Trusted groups: config and CLI"
+outcome = "The owner can list the groups the Signal account is in and trust or untrust a group from the CLI (stored in config.yaml). Only messages from trusted groups, from senders allowed by the owner's chosen rule, are buffered. Revoking trust takes effect without a restart."
+draft = true
+
+[[goal]]
+id = "G5.3"
+milestone = "M5"
+title = "MCP tools handle groups"
+outcome = "get_messages marks each message with its conversation (DM or group, with the group's name); an MCP agent can reply into a trusted group and cannot send to an untrusted one; a tool lists the trusted groups."
+draft = true
+
+[[goal]]
+id = "G5.4"
+milestone = "M5"
+title = "Claude Code channel and agent backends in groups"
+outcome = "Group messages reach the Claude Code channel and ACP agents with the group named, and replies go back to the group. Each group is its own agent conversation (own session, own busy queue). Permission requests raised by a group conversation go only to the owner's DM, never to the group."
+draft = true
+
+[[goal]]
+id = "G5.GATE"
+milestone = "M5"
+title = "M5 exit gate"
+outcome = "All M5 goals closed, a full regression sweep passes at one commit, 0.4.0 built, tagged, released on GitHub and published to PyPI, live checked in a real Signal group, the next milestone rolled."
+draft = true
+
+# ============================================================== M6 (parked)
+
+[[goal]]
+id = "G6.1"
+milestone = "M6"
 title = "Signal adapter for Goose's built-in gateway"
 outcome = "Implement goose::gateway::Gateway for Signal (via signal-cli) upstream. Parked: Goose-only, does not serve the multi-harness goal. Revisit if M3 stalls."
 draft = true
@@ -1037,9 +1086,6 @@ title = "Per-agent scoping: which MCP agent keys may message which contacts"
 
 [[backlog]]
 title = "Report Signal safety-number changes for paired contacts and require re-approval"
-
-[[backlog]]
-title = "Group messages: the SSE parser ignores groupInfo, so group messages are handled as DMs from the sender and unknown group members get pairing-code DMs (found in G1.7 review)"
 
 [[backlog]]
 title = "If the own-ACI lookup keeps failing, its warning repeats on every event-stream reconnect and adds up to 5 s per reconnect; log once and back off (found in G4.3 review round 2)"

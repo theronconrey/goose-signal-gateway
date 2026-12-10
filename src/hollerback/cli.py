@@ -584,11 +584,19 @@ def _resolve_guest(cfg: Config, who: str) -> tuple[str, str | None]:
             own = await client.fetch_own_aci()  # never raises
             aci = who.lower() if is_aci(who) else await client.resolve_number(who)
             return aci, own
+    # fetch_own_aci's warning is written for the gateway; say it our way below
+    sc_log = logging.getLogger("hollerback.signal_client")
+    level = sc_log.level
+    sc_log.setLevel(logging.ERROR)
     try:
         aci, own = asyncio.run(lookup())
     except Exception as e:
         err_console.print(f"[red]Cannot look up {who} in signal-cli:[/red] {e}")
         sys.exit(1)
+    finally:
+        sc_log.setLevel(level)
+    if own is None:
+        err_console.print("[dim]Couldn't check the gateway's own account with signal-cli.[/dim]")
     if aci is None:
         err_console.print(f"[red]Can't tell which Signal account {who} is.[/red] They may hide "
                           "their number. Add them by their ACI instead, or let them ask from a "

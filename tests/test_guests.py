@@ -337,3 +337,19 @@ def test_guest_cli_ambiguous_number(tmp_path):
     r = run(path, "remove", GUEST_NUMBER)
     assert r.exit_code == 1 and "Several guests" in r.output
     assert len(s.list()) == 2
+
+
+def test_guest_cli_own_aci_lookup_down_is_quiet(tmp_path, monkeypatch, caplog):
+    # G6.1 review round 2: no gateway-oriented warning from the CLI
+    import logging
+    path = write_config(tmp_path)
+
+    async def down(self):
+        logging.getLogger("hollerback.signal_client").warning("Could not look up the gateway's own Signal ACI")
+        return None
+    monkeypatch.setattr(SignalClient, "fetch_own_aci", down)
+    with caplog.at_level(logging.WARNING):
+        r = run(path, "add", GUEST)
+    assert r.exit_code == 0 and "Couldn't check the gateway's own account" in r.output
+    assert not any("own Signal ACI" in rec.getMessage() for rec in caplog.records)
+    assert logging.getLogger("hollerback.signal_client").level == logging.NOTSET  # restored

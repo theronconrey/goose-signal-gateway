@@ -9,6 +9,7 @@ message, or access.group_prefix).
 import logging
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 import yaml
@@ -33,6 +34,9 @@ class TrustedGroups:
         # loading the config and starting the gateway is not missed
         self._stamp = None
         self._loaded = config_path is None
+        # checks run in worker threads (to_thread) from several tasks; a check
+        # must not see the old set while another thread is re-reading the file
+        self._lock = threading.Lock()
 
     def _stat(self):
         try:
@@ -67,8 +71,9 @@ class TrustedGroups:
         self._ids = ids
 
     def ids(self) -> frozenset[str]:
-        self._reload()
-        return self._ids
+        with self._lock:
+            self._reload()
+            return self._ids
 
     def is_trusted(self, group_id: str) -> bool:
         return group_id in self.ids()

@@ -13,6 +13,7 @@ being received." Use subscribe() to stream events instead.
 import asyncio
 import contextlib
 import json
+import re
 import time
 import logging
 from dataclasses import dataclass
@@ -22,6 +23,10 @@ import httpx
 
 log = logging.getLogger(__name__)
 
+
+# a Signal ACI is a UUID; anything else in sourceUuid is refused, so an
+# identity can never look like another kind of conversation id ("group:...")
+_ACI_SHAPE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 RPC_TIMEOUT = httpx.Timeout(25.0)  # below the channel's 30s reply timeout
 OWN_ACI_TIMEOUT = 5.0  # seconds for the own-ACI lookup; retried on each stream (re)connect
@@ -115,6 +120,9 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
     if not aci:
         log.warning("Dropping message without sourceUuid (number %s): cannot identify sender",
                     number or "hidden")
+        return None
+    if not _ACI_SHAPE.fullmatch(aci):
+        log.warning("Dropping message with a malformed sourceUuid (number %s)", number or "hidden")
         return None
     # Any groupInfo makes it a group message. One without a usable groupId is
     # dropped rather than handled as a DM (fail closed).

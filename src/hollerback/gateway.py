@@ -335,6 +335,8 @@ class Gateway:
                 await self._buffer.append(aci, number, text, msg.timestamp)
                 if self._broker is not None and self._broker.take_verdict(aci, text):
                     pass  # the owner answering a permission request, not a new turn
+                elif self._router is not None and aci.startswith(GROUP_PREFIX):
+                    log.warning("Not handing a DM to the agent: sender id looks like a group")
                 elif self._router is not None:
                     # under the intake lock: turns queue in arrival order
                     self._agent_numbers[aci] = number
@@ -446,7 +448,9 @@ class Gateway:
             from .channel import _one_line
             name = self._group_names.get(aci[len(GROUP_PREFIX):])
             # the name is chosen by group members: shown flattened and capped
-            return f'the Signal group "{_one_line(name, 40)}"' if name else "a Signal group"
+            # quotes replaced so the name can't close its own quote and add text
+            shown = _one_line(name, 40).replace('"', "'") if name else ""
+            return f'the Signal group "{shown}"' if shown else "a Signal group"
         owner = self._broker._owner if self._broker is not None else None
         if owner and aci.lower() == owner:
             return "you"

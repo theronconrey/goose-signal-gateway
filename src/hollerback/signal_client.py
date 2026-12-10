@@ -84,10 +84,12 @@ def _error_category(e: BaseException) -> str:
     return "event stream error"
 
 
-def parse_envelope(env: dict, own_account: str) -> IncomingMessage | None:
+def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> IncomingMessage | None:
     """Turn a signal-cli receive envelope into an IncomingMessage, or None if it
-    is not a text message from someone else. Envelopes without sourceUuid are
-    rejected: without a stable identity there is nothing safe to trust."""
+    is not a text message from someone else. The gateway's own messages are
+    recognised by its number and, when known, its ACI (the number can be
+    hidden). Envelopes without sourceUuid are rejected: without a stable
+    identity there is nothing safe to trust."""
     text = (env.get("dataMessage") or {}).get("message") or ""
     if not text:
         return None
@@ -95,6 +97,8 @@ def parse_envelope(env: dict, own_account: str) -> IncomingMessage | None:
     if number is not None and number == own_account:
         return None
     aci = env.get("sourceUuid") or ""
+    if own_aci and aci.lower() == own_aci.lower():
+        return None
     if not aci:
         log.warning("Dropping message without sourceUuid (number %s): cannot identify sender",
                     number or "hidden")
@@ -116,6 +120,7 @@ class SignalClient:
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None))
         self._rpc_id = 0
         self.status = StreamStatus()
+        self.own_aci: str | None = None  # set by fetch_own_aci()
 
     def _next_id(self) -> int:
         self._rpc_id += 1
@@ -138,6 +143,24 @@ class SignalClient:
         )
         resp.raise_for_status()
         return resp.json()
+
+    async def fetch_own_aci(self) -> str | None:
+        """Ask signal-cli for this account's own ACI (getUserStatus on its own
+        number), so its own messages are recognised even without a number.
+        On failure, logs a warning and returns None; the number check remains."""
+        try:
+            result = await self._rpc("getUserStatus", {"account": self._account,
+                                                       "recipient": [self._account]})
+            entries = result.get("result") if isinstance(result, dict) else None
+            uuid = entries[0].get("uuid") if entries and isinstance(entries[0], dict) else None
+            if not uuid:
+                raise ValueError(result.get("error") or "no uuid in the reply")
+        except Exception as e:
+            log.warning("Could not look up the gateway's own Signal ACI (%s); "
+                        "its own messages are recognised by number only", e)
+            return None
+        self.own_aci = uuid
+        return uuid
 
     async def send(self, recipient: str, message: str) -> int:
         """Send a text message. Returns the sent timestamp."""
@@ -215,7 +238,7 @@ class SignalClient:
                         event_type = None
                         continue
 
-                    msg = parse_envelope(payload.get("envelope") or {}, self._account)
+                    msg = parse_envelope(payload.get("envelope") or {}, self._account, self.own_aci)
                     if msg is not None:
                         yield msg
 

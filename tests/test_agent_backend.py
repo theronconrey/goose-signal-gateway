@@ -30,6 +30,7 @@ def mock_signal():
     s.send = AsyncMock(return_value=1)
     s.send_read_receipt = AsyncMock()
     s.close = AsyncMock()
+    s.fetch_own_aci = AsyncMock(return_value=None)
     return s
 
 

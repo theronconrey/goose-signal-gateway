@@ -63,3 +63,69 @@ def test_aci_allowlist_still_matches_number():
     t = TrustPolicy("allowlist", allowed_users=["+15550001111"])
     assert t.is_trusted(ACI_A, "+15550001111")
     assert not t.is_trusted(ACI_A, None)
+
+
+# ── G4.3: the gateway's own messages, by ACI ──────────────────────────────────
+
+OWN_ACI = "0000aaaa-0000-4000-8000-00000000000a"
+
+
+def test_own_aci_dropped():
+    # the gateway's own message without a number (hidden) is still its own
+    assert parse_envelope(env(sourceUuid=OWN_ACI, sourceNumber=None), ACCOUNT, OWN_ACI) is None
+    assert parse_envelope(env(sourceUuid=OWN_ACI.upper(), sourceNumber=None), ACCOUNT, OWN_ACI) is None
+    # others still come through
+    m = parse_envelope(env(sourceUuid=ACI_A, sourceNumber=None), ACCOUNT, OWN_ACI)
+    assert m is not None and m.sender_aci == ACI_A
+
+
+async def test_own_aci_lookup():
+    from unittest.mock import AsyncMock
+    from hollerback.signal_client import SignalClient
+    c = SignalClient(ACCOUNT)
+    c._rpc = AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "result": [
+        {"recipient": ACCOUNT, "number": ACCOUNT, "uuid": OWN_ACI, "isRegistered": True}]})
+    assert await c.fetch_own_aci() == OWN_ACI and c.own_aci == OWN_ACI
+    c._rpc.assert_awaited_once_with("getUserStatus", {"account": ACCOUNT, "recipient": [ACCOUNT]})
+    await c.close()
+
+
+async def test_own_aci_lookup_failure_warns_and_keeps_number_check(caplog):
+    import logging
+    from unittest.mock import AsyncMock
+    from hollerback.signal_client import SignalClient
+    for reply in ({"error": {"code": -1, "message": "nope"}}, {"result": []}, ConnectionError("down")):
+        c = SignalClient(ACCOUNT)
+        c._rpc = AsyncMock(side_effect=reply) if isinstance(reply, Exception) else AsyncMock(return_value=reply)
+        with caplog.at_level(logging.WARNING, logger="hollerback.signal_client"):
+            assert await c.fetch_own_aci() is None
+        assert c.own_aci is None
+        await c.close()
+    assert sum("own Signal ACI" in r.getMessage() for r in caplog.records) == 3
+    # the number check still applies
+    assert parse_envelope(env(sourceUuid=ACI_A, sourceNumber=ACCOUNT), ACCOUNT, None) is None
+
+
+async def test_own_aci_lookup_at_gateway_start(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from hollerback.gateway import Gateway
+    client = MagicMock()
+    client.fetch_own_aci = AsyncMock(return_value=OWN_ACI)
+    client.close = AsyncMock()
+
+    async def quiet():
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
+    client.subscribe = quiet
+    monkeypatch.setattr("hollerback.gateway.SignalClient", lambda *a, **k: client)
+    gw = Gateway(signal_account=ACCOUNT, pairing_path=tmp_path / "p.json", dm_policy="open")
+    stop = asyncio.Event()
+    run = asyncio.create_task(gw.run(stop))
+    for _ in range(100):
+        if client.fetch_own_aci.await_count:
+            break
+        await asyncio.sleep(0.01)
+    stop.set()
+    await asyncio.wait_for(run, 5)
+    client.fetch_own_aci.assert_awaited_once()

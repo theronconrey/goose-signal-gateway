@@ -318,6 +318,9 @@ class FakeSignalClient:
         self.closed = True
         self.events.append("close")
 
+    async def fetch_own_aci(self):
+        return None
+
 
 @pytest.fixture
 def fake_signal(monkeypatch):

@@ -567,21 +567,25 @@ def _guest_store(cfg: Config):
 
 
 def _resolve_guest(cfg: Config, who: str) -> tuple[str, str | None]:
-    """(aci, number) for a number or an ACI; exits if a number can't be resolved."""
+    """(aci, number) for a number or an ACI; exits if a number can't be
+    resolved, or if it is the gateway's own account."""
     from .guests import is_aci
     from .signal_client import SignalClient
-    if is_aci(who):
-        return who.lower(), None
-    if not is_e164(who):
+    if not is_aci(who) and not is_e164(who):
         err_console.print(f"[red]Not a phone number (+E.164) or Signal ACI:[/red] {who}")
+        sys.exit(1)
+    if who == cfg.daemon.account:
+        err_console.print("[red]That is the gateway's own account.[/red]")
         sys.exit(1)
 
     async def lookup():
         async with SignalClient(cfg.daemon.account, host=cfg.daemon.signal_cli_host,
                                 port=cfg.daemon.signal_cli_port) as client:
-            return await client.resolve_number(who)
+            own = await client.fetch_own_aci()  # never raises
+            aci = who.lower() if is_aci(who) else await client.resolve_number(who)
+            return aci, own
     try:
-        aci = asyncio.run(lookup())
+        aci, own = asyncio.run(lookup())
     except Exception as e:
         err_console.print(f"[red]Cannot look up {who} in signal-cli:[/red] {e}")
         sys.exit(1)
@@ -590,7 +594,29 @@ def _resolve_guest(cfg: Config, who: str) -> tuple[str, str | None]:
                           "their number. Add them by their ACI instead, or let them ask from a "
                           "group you're both in.")
         sys.exit(1)
-    return aci, who
+    if own and aci == own.lower():
+        err_console.print("[red]That is the gateway's own account.[/red]")
+        sys.exit(1)
+    return aci, (None if is_aci(who) else who)
+
+
+def _existing_guest(cfg: Config, store, who: str):
+    """The guest WHO names (ACI, or a number: as stored, else resolved through
+    signal-cli); exits if unknown or ambiguous."""
+    g = store.find(who)
+    if g is not None:
+        return g
+    if is_e164(who):
+        if sum(1 for x in store.list() if x.number == who) > 1:
+            err_console.print(f"[red]Several guests have the number {who}:[/red] use the ACI "
+                              "(see `hollerback guests list`)")
+            sys.exit(1)
+        aci, _ = _resolve_guest(cfg, who)
+        g = store.get(aci)
+    if g is None:
+        err_console.print(f"[red]Not a guest:[/red] {who} (see `hollerback guests list`)")
+        sys.exit(1)
+    return g
 
 
 def _tools_or_exit(value: str):
@@ -654,13 +680,18 @@ def guests_add(ctx, who, tools):
 
 @guests.command("tools")
 @click.argument("who")
-@click.argument("tools", default="")
+@click.argument("tools")
 @click.pass_context
 def guests_tools(ctx, who, tools):
-    """Set a guest's approved tools (comma-separated; empty for none)."""
+    """Set a guest's approved tools: comma-separated kinds, or `none` to clear."""
     cfg = _load_or_exit(ctx.obj["config_path"])
-    kinds = _tools_or_exit(tools)
-    g = _guest_write(lambda: _guest_store(cfg).set_tools(who, kinds))
+    kinds = () if tools.strip().lower() == "none" else _tools_or_exit(tools)
+    if not kinds and tools.strip().lower() != "none":
+        err_console.print("[red]Give tool kinds, or `none` to clear them.[/red]")
+        sys.exit(1)
+    store = _guest_store(cfg)
+    target = _existing_guest(cfg, store, who)
+    g = _guest_write(lambda: store.set_tools(target.aci, kinds))
     if g is None:
         err_console.print(f"[red]Not a guest:[/red] {who} (see `hollerback guests list`)")
         sys.exit(1)
@@ -674,7 +705,9 @@ def guests_tools(ctx, who, tools):
 def guests_remove(ctx, who):
     """Stop treating WHO (number or ACI) as a guest. A running gateway applies it at once."""
     cfg = _load_or_exit(ctx.obj["config_path"])
-    g = _guest_write(lambda: _guest_store(cfg).remove(who))
+    store = _guest_store(cfg)
+    target = _existing_guest(cfg, store, who)
+    g = _guest_write(lambda: store.remove(target.aci))
     if g is None:
         err_console.print(f"[red]Not a guest:[/red] {who} (see `hollerback guests list`)")
         sys.exit(1)

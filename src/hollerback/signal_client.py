@@ -274,6 +274,8 @@ class SignalClient:
                  if m["number"] == number}
         if not found:
             result = await self._rpc("listIdentities", {"account": self._account, "number": number})
+            if "error" in result:
+                raise RuntimeError(f"signal-cli listIdentities error: {result['error']}")
             found = {e["uuid"].lower() for e in (result.get("result") or ())
                      if isinstance(e, dict) and e.get("number") == number
                      and isinstance(e.get("uuid"), str) and _ACI_SHAPE.fullmatch(e["uuid"])}

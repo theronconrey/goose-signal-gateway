@@ -21,6 +21,15 @@ GUEST = "cccccccc-0000-4000-8000-000000000003"
 OTHER = "dddddddd-0000-4000-8000-000000000004"
 GUEST_NUMBER = "+15550003333"
 GID = "Z3JvdXAtaWQtZm9yLXRlc3RzLW9ubHktMDAwMDAwMDA="
+GATEWAY_ACI = "00000000-0000-4000-8000-0000000000aa"
+_REAL_RESOLVE = SignalClient.resolve_number  # before the autouse fixture replaces it
+
+
+@pytest.fixture(autouse=True)
+def no_signal_cli(monkeypatch):
+    """CLI tests never reach a real signal-cli daemon."""
+    monkeypatch.setattr(SignalClient, "fetch_own_aci", AsyncMock(return_value=GATEWAY_ACI))
+    monkeypatch.setattr(SignalClient, "resolve_number", AsyncMock(return_value=None))
 
 
 # ── store ────────────────────────────────────────────────────────────────────
@@ -167,6 +176,11 @@ def test_guest_cli_tools_and_remove(tmp_path):
     assert gateway_view.get(GUEST).tools == ("read",)
     assert run(path, "tools", GUEST, "edit,fetch").exit_code == 0
     assert gateway_view.get(GUEST).tools == ("edit", "fetch")
+    assert run(path, "tools", GUEST).exit_code == 2  # forgetting the kinds never clears them
+    assert run(path, "tools", GUEST, "").exit_code == 1
+    assert gateway_view.get(GUEST).tools == ("edit", "fetch")
+    assert run(path, "tools", GUEST, "none").exit_code == 0
+    assert gateway_view.get(GUEST).tools == ()
     assert run(path, "tools", OTHER, "read").exit_code == 1
     assert run(path, "remove", GUEST).exit_code == 0
     assert gateway_view.get(GUEST) is None  # a running gateway sees the removal at once
@@ -189,18 +203,18 @@ async def test_guest_cli_resolve_number_rpc():
         {"uuid": GUEST.upper(), "number": GUEST_NUMBER}, {"uuid": OTHER, "number": None},
         {"uuid": "junk", "number": "+15550009999"}]}]}
     c._rpc = AsyncMock(return_value=groups)
-    assert await c.resolve_number(GUEST_NUMBER) == GUEST  # from group members
+    assert await _REAL_RESOLVE(c, GUEST_NUMBER) == GUEST  # from group members
     # not in any group: signal-cli's known identities, exact number only
     c._rpc = AsyncMock(side_effect=[{"result": []}, {"result": [
         {"number": GUEST_NUMBER, "uuid": GUEST}, {"number": "+15550001111", "uuid": OTHER}]}])
-    assert await c.resolve_number(GUEST_NUMBER) == GUEST
+    assert await _REAL_RESOLVE(c, GUEST_NUMBER) == GUEST
     assert c._rpc.await_args.args[0] == "listIdentities"
     # two accounts for one number, or none: can't tell
     c._rpc = AsyncMock(side_effect=[{"result": []}, {"result": [
         {"number": GUEST_NUMBER, "uuid": GUEST}, {"number": GUEST_NUMBER, "uuid": OTHER}]}])
-    assert await c.resolve_number(GUEST_NUMBER) is None
+    assert await _REAL_RESOLVE(c, GUEST_NUMBER) is None
     c._rpc = AsyncMock(side_effect=[{"result": []}, {"result": []}])
-    assert await c.resolve_number(GUEST_NUMBER) is None
+    assert await _REAL_RESOLVE(c, GUEST_NUMBER) is None
     await c.close()
 
 
@@ -235,7 +249,8 @@ async def test_guest_not_dm_allowlist_dropped(tmp_path):
     g = _gateway(tmp_path, "allowlist")
     await g._handle(_dm())
     assert await g._buffer.get() == []
-    g._signal.send.assert_not_called() and g._signal.send_read_receipt.assert_not_called()
+    g._signal.send.assert_not_called()
+    g._signal.send_read_receipt.assert_not_called()
 
 
 async def test_guest_not_dm_not_a_contact(tmp_path):
@@ -244,6 +259,8 @@ async def test_guest_not_dm_not_a_contact(tmp_path):
     from hollerback.pairing import PairingStore
     from hollerback.trust import TrustPolicy
     GuestStore(tmp_path / "guests.json").add(GUEST, GUEST_NUMBER, "read")
+    for policy in ("pairing", "allowlist"):
+        assert not _gateway(tmp_path, policy)._trust.is_trusted(GUEST, GUEST_NUMBER)
     trust = TrustPolicy("pairing", pairing=PairingStore(tmp_path / "pairing.json"))
     assert not trust.is_trusted(GUEST, GUEST_NUMBER)
     mcp = build_mcp_server(signal_account=ACCOUNT, trust=trust, signal_client=AsyncMock(),
@@ -252,3 +269,71 @@ async def test_guest_not_dm_not_a_contact(tmp_path):
     content = await mcp.call_tool("list_signal_contacts", {})
     content = content[0] if isinstance(content, tuple) else content
     assert all(GUEST not in c.text for c in content)
+
+
+# ── review fixes (G6.1 F1-F7) ────────────────────────────────────────────────
+
+def test_guest_store_failed_write_not_kept_in_memory(tmp_path, monkeypatch):
+    # F1: a write that fails must not leave the change in memory (fail open)
+    path = tmp_path / "guests.json"
+    s = GuestStore(path)
+    s.add(GUEST, None, "read")
+    real = os.replace
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", broken)
+    with pytest.raises(OSError):
+        s.add(OTHER, None, "execute")
+    with pytest.raises(OSError):
+        s.remove(GUEST)
+    with pytest.raises(OSError):
+        s.set_tools(GUEST, "delete")
+    monkeypatch.setattr(os, "replace", real)
+    assert s.get(OTHER) is None  # what the file says
+    assert s.get(GUEST).tools == ("read",)
+    assert [g.aci for g in s.list()] == [GUEST]
+
+
+async def test_guest_cli_resolve_number_rpc_error_raises():
+    # F5
+    c = SignalClient(ACCOUNT)
+    c._rpc = AsyncMock(side_effect=[{"result": []}, {"error": {"code": -1, "message": "boom"}}])
+    with pytest.raises(RuntimeError, match="listIdentities"):
+        await _REAL_RESOLVE(c, GUEST_NUMBER)
+    await c.close()
+
+
+def test_guest_cli_refuses_gateway_account(tmp_path, monkeypatch):
+    # F6: by its number or by its ACI
+    path = write_config(tmp_path)
+    r = run(path, "add", ACCOUNT)
+    assert r.exit_code == 1 and "gateway's own account" in r.output
+    r = run(path, "add", GATEWAY_ACI.upper())
+    assert r.exit_code == 1 and "gateway's own account" in r.output
+    monkeypatch.setattr(SignalClient, "resolve_number", AsyncMock(return_value=GATEWAY_ACI))
+    assert run(path, "add", "+15550007777").exit_code == 1
+    assert GuestStore(tmp_path / "guests.json").list() == []
+
+
+def test_guest_cli_remove_by_number_resolves(tmp_path, monkeypatch):
+    # F7: a guest added by ACI can be removed or retooled by number
+    path = write_config(tmp_path)
+    run(path, "add", GUEST, "--tools", "read")
+    assert GuestStore(tmp_path / "guests.json").get(GUEST).number is None
+    monkeypatch.setattr(SignalClient, "resolve_number", AsyncMock(return_value=GUEST))
+    assert run(path, "tools", GUEST_NUMBER, "edit").exit_code == 0
+    assert GuestStore(tmp_path / "guests.json").get(GUEST).tools == ("edit",)
+    assert run(path, "remove", GUEST_NUMBER).exit_code == 0
+    assert GuestStore(tmp_path / "guests.json").list() == []
+
+
+def test_guest_cli_ambiguous_number(tmp_path):
+    # F7: two guests stored with one number
+    path = write_config(tmp_path)
+    s = GuestStore(tmp_path / "guests.json")
+    s.add(GUEST, GUEST_NUMBER, "read")
+    s.add(OTHER, GUEST_NUMBER, "read")
+    r = run(path, "remove", GUEST_NUMBER)
+    assert r.exit_code == 1 and "Several guests" in r.output
+    assert len(s.list()) == 2

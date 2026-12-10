@@ -91,7 +91,8 @@ class GuestStore:
             return sorted(self._guests.values(), key=lambda g: g.added_at)
 
     def find(self, identifier: str) -> Guest | None:
-        """By ACI (any case) or exact phone number."""
+        """By ACI (any case) or exact phone number; None if unknown or if
+        several guests have that number."""
         with self._mutex:
             self._refresh()
             return self._find(identifier)
@@ -191,8 +192,14 @@ class GuestStore:
                 self._refresh()
                 if self._unreadable:
                     raise GuestFileError(f"{self._path} is unreadable; refusing to overwrite it")
-                yield
-                self._flush()
+                try:
+                    yield
+                    self._flush()
+                except BaseException:
+                    # the change may be in memory but not on disk: forget it,
+                    # so the next read reloads what the file really says
+                    self._loaded = False
+                    raise
             finally:
                 os.close(fd)
 

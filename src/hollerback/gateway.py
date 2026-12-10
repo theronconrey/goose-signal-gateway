@@ -100,6 +100,9 @@ class Gateway:
         self._guest_access_obj = None  # built on first use, once the Signal client exists
         self._guest_dm_replied: dict[str, float] = {}  # guest aci -> monotonic time of last reply
         self._clock = time.monotonic
+        # per-group intake queues (see _handle_group), dropped when idle
+        self._group_locks: dict[str, asyncio.Lock] = {}
+        self._group_lock_users: dict[str, int] = {}
 
         pairing_store: PairingStore | None = None
         if dm_policy == "pairing":
@@ -475,19 +478,45 @@ class Gateway:
         if text is None:
             log.debug("Dropping group message from %s: not addressed to the gateway", sender)
             return
-        # decide once outside the intake lock: a slow signal-cli member lookup
-        # must not hold up every other message (the result is cached, so the
-        # check under the lock below is cheap)
+        # Per-group queue: taken before any await, so messages in one group
+        # keep their arrival order (asyncio.Lock wakes waiters in order),
+        # while a slow signal-cli member lookup for this group holds up
+        # neither DMs nor other groups (it runs outside the intake lock; the
+        # result is cached, so the check under the lock is cheap).
+        gid = msg.group_id
+        lock = self._group_locks.get(gid)
+        if lock is None:
+            lock = self._group_locks[gid] = asyncio.Lock()
+        self._group_lock_users[gid] = self._group_lock_users.get(gid, 0) + 1
+        try:
+            async with lock:
+                heard = await self._admit_group(msg, text)
+        finally:
+            self._group_lock_users[gid] -= 1
+            if not self._group_lock_users[gid]:
+                del self._group_lock_users[gid]
+                self._group_locks.pop(gid, None)
+        if not heard:
+            return
+        try:
+            await self._signal.send_read_receipt(aci, [msg.timestamp])
+        except Exception as e:
+            log.warning("Could not send read receipt to %s: %s", sender, e)
+
+    async def _admit_group(self, msg: IncomingMessage, text: str) -> bool:
+        """Under the group's queue: decide the sender's role, then buffer and
+        hand on under the intake lock. True if the message was heard."""
+        aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
         if await self._group_role(msg.group_id, aci, number) is None:
             log.debug("Dropping group message from %s: not heard in this group", sender)
-            return
+            return False
         async with self._intake_lock:
             role = await self._group_role(msg.group_id, aci, number)
             if role is None:
                 log.debug("Dropping group message from %s: not heard in this group", sender)
-                return
+                return False
             if await self._dedup.seen(msg.timestamp, text, aci):
-                return
+                return False
             log.info("Signal ← %s%s in group %s: %r", sender, " (guest)" if role == "guest" else "",
                      msg.group_name or "(unnamed)", text[:80])
             await self._buffer.append(aci, number, text, msg.timestamp,
@@ -499,10 +528,7 @@ class Gateway:
                 self._group_names[msg.group_id] = msg.group_name
                 self._router.submit(GROUP_PREFIX + msg.group_id,
                                     group_prompt(self._who(aci, role), text), sender=aci)
-        try:
-            await self._signal.send_read_receipt(aci, [msg.timestamp])
-        except Exception as e:
-            log.warning("Could not send read receipt to %s: %s", sender, e)
+        return True
 
     async def _agent_sender_trusted(self, conversation: str, sender: str) -> bool:
         # asked before each agent turn and each reply: the sender (and, in a

@@ -245,3 +245,39 @@ async def test_member_recheck_open_policy_mcp_owner_only(tmp_path):
     await buf.append(OWNER, None, "mine", 1, group_id=GID, group_name="F", role="owner")
     await buf.append(STRANGER, None, "forged", 2, group_id=GID, group_name="F", role="owner")
     assert [(m["text"], m["role"]) for m in await call(mcp, "get_messages")] == [("mine", "owner")]
+
+
+async def test_member_recheck_same_group_keeps_arrival_order(tmp_path):
+    # G6.5 re-review: a slow member lookup for an earlier message must not let
+    # a later message in the same group overtake it
+    g, _ = build(tmp_path, trusted=(GID,), gm={GID: [OWNER, GUEST, CONTACT, OWN_ACI]})
+    real = g._signal.list_groups.return_value
+
+    async def slow(*a, **k):
+        await asyncio.sleep(0.2)
+        return real
+    g._signal.list_groups.side_effect = slow
+    t1 = asyncio.create_task(g._handle(gmsg(GUEST, "first", 1)))   # needs a lookup
+    await asyncio.sleep(0)
+    t2 = asyncio.create_task(g._handle(gmsg(CONTACT, "second", 2)))  # trusted group: none
+    await asyncio.gather(t1, t2)
+    by_seq = sorted(await g._buffer.get(), key=lambda m: m["seq"])
+    assert [m["text"] for m in by_seq] == ["first", "second"]
+    assert g._group_locks == {} and g._group_lock_users == {}  # queues dropped when idle
+
+
+async def test_member_recheck_other_group_not_held_up(tmp_path):
+    g, _ = build(tmp_path, trusted=(GID2,))
+    release = asyncio.Event()
+    real = g._signal.list_groups
+
+    async def slow(*a, **k):
+        await release.wait()
+        return await real(*a, **k)
+    g._signal.list_groups = slow
+    t = asyncio.create_task(g._handle(gmsg(CONTACT, "needs lookup", 1)))           # GID: untrusted
+    await asyncio.sleep(0.05)
+    await asyncio.wait_for(g._handle(gmsg(CONTACT, "trusted group", 2, gid=GID2)), 2)
+    release.set()
+    await t
+    assert sorted(m["text"] for m in await g._buffer.get()) == ["needs lookup", "trusted group"]

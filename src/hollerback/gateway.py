@@ -74,6 +74,7 @@ class Gateway:
         permission_timeout: float = 300.0,
         trusted_groups=None,  # groups.TrustedGroups; None: every group message is dropped
         group_prefix: str | None = None,
+        guests=None,  # guests.GuestStore; None: no guests. Never consulted for a DM
     ):
         if mcp_enabled and not mcp_agents:
             raise ValueError(
@@ -84,6 +85,7 @@ class Gateway:
         self._home_conversation = home_conversation
         self._groups = trusted_groups
         self._group_prefix = group_prefix
+        self._guests = guests
 
         pairing_store: PairingStore | None = None
         if dm_policy == "pairing":

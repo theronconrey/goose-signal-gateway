@@ -1,0 +1,254 @@
+"""G6.1: the guest store and CLI. Guests are trusted only in groups the owner
+is in (G6.2) and never in direct messages."""
+
+import json
+import os
+import threading
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from hollerback.cli import cli
+from hollerback.config import Config, save_config
+from hollerback.guests import GuestFileError, GuestStore, parse_tools
+from hollerback.signal_client import IncomingMessage, SignalClient
+
+ACCOUNT = "+10000000000"
+OWNER = "aaaaaaaa-0000-4000-8000-000000000001"
+GUEST = "cccccccc-0000-4000-8000-000000000003"
+OTHER = "dddddddd-0000-4000-8000-000000000004"
+GUEST_NUMBER = "+15550003333"
+GID = "Z3JvdXAtaWQtZm9yLXRlc3RzLW9ubHktMDAwMDAwMDA="
+
+
+# ── store ────────────────────────────────────────────────────────────────────
+
+def test_guest_store_round_trip(tmp_path):
+    path = tmp_path / "guests.json"
+    s = GuestStore(path)
+    assert s.list() == [] and s.get(GUEST) is None
+    g = s.add(GUEST.upper(), GUEST_NUMBER, "read, search,read")
+    assert g.aci == GUEST and g.tools == ("read", "search") and g.added_by == "cli"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    # a second store (the gateway) sees the CLI's change
+    other = GuestStore(path)
+    assert other.get(GUEST).tools == ("read", "search")
+    assert other.find(GUEST_NUMBER).aci == GUEST and other.find(GUEST.upper()).aci == GUEST
+    s.set_tools(GUEST_NUMBER, "edit")
+    assert other.get(GUEST).tools == ("edit",)
+    assert s.add(GUEST, None, "").number == GUEST_NUMBER  # re-add keeps the known number
+    assert other.get(GUEST).tools == ()
+    assert s.remove(GUEST).aci == GUEST
+    assert other.get(GUEST) is None and other.list() == []
+    assert s.remove(GUEST) is None and s.set_tools(GUEST, "read") is None
+
+
+def test_guest_store_unknown_kinds_refused(tmp_path):
+    s = GuestStore(tmp_path / "guests.json")
+    for bad in ("read,shell", "switch_mode", "READ;edit", ["read", 3]):
+        with pytest.raises(ValueError):
+            s.add(GUEST, None, bad)
+    with pytest.raises(ValueError):
+        s.add("not-an-aci", None, "read")
+    assert not (tmp_path / "guests.json").exists()
+    assert parse_tools("Read , FETCH") == ("read", "fetch")
+
+
+def test_guest_store_fail_closed_on_corrupt_file(tmp_path, caplog):
+    path = tmp_path / "guests.json"
+    s = GuestStore(path)
+    s.add(GUEST, None, "read")
+    for junk in ("{not json", json.dumps({"guests": [{"aci": "nope"}]}), json.dumps([1]),
+                 json.dumps({"guests": [{"aci": GUEST, "tools": ["shell"]}]})):
+        path.write_text(junk)
+        assert s.get(GUEST) is None and s.list() == []  # no guests, not the last good state
+        with pytest.raises(GuestFileError):
+            s.add(OTHER, None, "read")  # never overwrites a file it can't read
+        assert path.read_text() == junk
+    path.write_text(json.dumps({"guests": [{"aci": GUEST, "tools": ["read"]}]}))
+    assert s.get(GUEST).tools == ("read",)
+
+
+def test_guest_store_unreadable_file_fail_closed(tmp_path):
+    path = tmp_path / "guests.json"
+    s = GuestStore(path)
+    s.add(GUEST, None, "read")
+    os.chmod(path, 0)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("running as root")
+        fresh = GuestStore(path)  # e.g. the gateway restarting
+        assert fresh.get(GUEST) is None and fresh.list() == []
+        with pytest.raises(GuestFileError):
+            fresh.add(OTHER, None, "read")
+    finally:
+        os.chmod(path, 0o600)
+
+
+def test_guest_store_atomic_and_concurrent(tmp_path):
+    path = tmp_path / "guests.json"
+    stores = [GuestStore(path) for _ in range(4)]
+    acis = [f"eeeeeeee-0000-4000-8000-{i:012d}" for i in range(40)]
+
+    def work(k):
+        for a in acis[k::4]:
+            stores[k].add(a, None, "read")
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert {g.aci for g in GuestStore(path).list()} == set(acis)  # no lost writes
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".guests_")]  # no temp files left
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+def write_config(tmp_path, owner=OWNER, policy="pairing"):
+    cfg = Config()
+    cfg.daemon.account = ACCOUNT
+    cfg.access.dm_policy = policy
+    cfg.access.owner = owner
+    cfg.pairing.storage = tmp_path / "pairing.json"
+    cfg.guests.storage = tmp_path / "guests.json"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    return path
+
+
+def run(path, *args):
+    return CliRunner().invoke(cli, ["--config", str(path), "guests", *args])
+
+
+def test_guest_cli_add_by_number_resolves_aci(tmp_path, monkeypatch):
+    path = write_config(tmp_path)
+    monkeypatch.setattr(SignalClient, "resolve_number", AsyncMock(return_value=GUEST))
+    r = run(path, "add", GUEST_NUMBER, "--tools", "read,search")
+    assert r.exit_code == 0, r.output
+    g = GuestStore(tmp_path / "guests.json").get(GUEST)
+    assert g.number == GUEST_NUMBER and g.tools == ("read", "search")
+    r = run(path, "list")
+    assert r.exit_code == 0 and "read, search" in r.output and GUEST[:8] in r.output
+
+
+def test_guest_cli_add_unresolvable_number_refused(tmp_path, monkeypatch):
+    path = write_config(tmp_path)
+    monkeypatch.setattr(SignalClient, "resolve_number", AsyncMock(return_value=None))
+    r = run(path, "add", GUEST_NUMBER, "--tools", "read")
+    assert r.exit_code == 1 and "ACI instead" in r.output
+    monkeypatch.setattr(SignalClient, "resolve_number", AsyncMock(side_effect=ConnectionError("down")))
+    assert run(path, "add", GUEST_NUMBER).exit_code == 1
+    assert run(path, "add", "bob").exit_code == 1  # neither a number nor an ACI
+    assert GuestStore(tmp_path / "guests.json").list() == []
+
+
+def test_guest_cli_add_by_aci_and_refusals(tmp_path):
+    path = write_config(tmp_path)
+    r = run(path, "add", GUEST, "--tools", "read,execute")
+    assert r.exit_code == 0 and "execute and delete" in r.output  # warned
+    assert run(path, "add", OTHER, "--tools", "shell").exit_code == 1
+    r = run(path, "add", OWNER.upper())
+    assert r.exit_code == 1 and "owner" in r.output
+    assert [g.aci for g in GuestStore(tmp_path / "guests.json").list()] == [GUEST]
+
+
+def test_guest_cli_warns_without_owner(tmp_path):
+    path = write_config(tmp_path, owner=None)
+    r = run(path, "add", GUEST)
+    assert r.exit_code == 0 and "access.owner is not set" in r.output
+
+
+def test_guest_cli_tools_and_remove(tmp_path):
+    path = write_config(tmp_path)
+    gateway_view = GuestStore(tmp_path / "guests.json")  # what a running gateway holds
+    run(path, "add", GUEST, "--tools", "read")
+    assert gateway_view.get(GUEST).tools == ("read",)
+    assert run(path, "tools", GUEST, "edit,fetch").exit_code == 0
+    assert gateway_view.get(GUEST).tools == ("edit", "fetch")
+    assert run(path, "tools", OTHER, "read").exit_code == 1
+    assert run(path, "remove", GUEST).exit_code == 0
+    assert gateway_view.get(GUEST) is None  # a running gateway sees the removal at once
+    assert run(path, "remove", GUEST).exit_code == 1
+    assert "No guests" in run(path, "list").output
+
+
+def test_guest_cli_config_storage_default_and_custom(tmp_path):
+    from hollerback.config import load_config
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump({"daemon": {"account": ACCOUNT}}))
+    assert load_config(path).guests.storage.name == "guests.json"
+    path.write_text(yaml.safe_dump({"daemon": {"account": ACCOUNT}, "guests": {"storage": str(tmp_path / "x.json")}}))
+    assert load_config(path).guests.storage == tmp_path / "x.json"
+
+
+async def test_guest_cli_resolve_number_rpc():
+    c = SignalClient(ACCOUNT)
+    groups = {"result": [{"id": GID, "name": "G", "members": [
+        {"uuid": GUEST.upper(), "number": GUEST_NUMBER}, {"uuid": OTHER, "number": None},
+        {"uuid": "junk", "number": "+15550009999"}]}]}
+    c._rpc = AsyncMock(return_value=groups)
+    assert await c.resolve_number(GUEST_NUMBER) == GUEST  # from group members
+    # not in any group: signal-cli's known identities, exact number only
+    c._rpc = AsyncMock(side_effect=[{"result": []}, {"result": [
+        {"number": GUEST_NUMBER, "uuid": GUEST}, {"number": "+15550001111", "uuid": OTHER}]}])
+    assert await c.resolve_number(GUEST_NUMBER) == GUEST
+    assert c._rpc.await_args.args[0] == "listIdentities"
+    # two accounts for one number, or none: can't tell
+    c._rpc = AsyncMock(side_effect=[{"result": []}, {"result": [
+        {"number": GUEST_NUMBER, "uuid": GUEST}, {"number": GUEST_NUMBER, "uuid": OTHER}]}])
+    assert await c.resolve_number(GUEST_NUMBER) is None
+    c._rpc = AsyncMock(side_effect=[{"result": []}, {"result": []}])
+    assert await c.resolve_number(GUEST_NUMBER) is None
+    await c.close()
+
+
+# ── never in direct messages ─────────────────────────────────────────────────
+
+def _gateway(tmp_path, policy):
+    from hollerback.gateway import Gateway
+    g = Gateway(signal_account=ACCOUNT, pairing_path=tmp_path / "pairing.json", dm_policy=policy,
+                guests=GuestStore(tmp_path / "guests.json"))
+    from unittest.mock import MagicMock
+    g._signal = MagicMock(send=AsyncMock(return_value=1), send_read_receipt=AsyncMock())
+    return g
+
+
+def _dm(text="hi"):
+    return IncomingMessage(sender_aci=GUEST, sender_number=GUEST_NUMBER, text=text, timestamp=5)
+
+
+async def test_guest_not_dm_pairing_gets_code(tmp_path):
+    GuestStore(tmp_path / "guests.json").add(GUEST, GUEST_NUMBER, "read,edit")
+    g = _gateway(tmp_path, "pairing")
+    await g._handle(_dm())
+    assert await g._buffer.get() == []  # not buffered
+    g._signal.send_read_receipt.assert_not_called()
+    g._signal.send.assert_awaited_once()  # the pairing code, as for any stranger
+    assert g._signal.send.await_args.args[0] == GUEST
+    assert g._pairing.list_pending()[0].source == GUEST
+
+
+async def test_guest_not_dm_allowlist_dropped(tmp_path):
+    GuestStore(tmp_path / "guests.json").add(GUEST, GUEST_NUMBER, "read")
+    g = _gateway(tmp_path, "allowlist")
+    await g._handle(_dm())
+    assert await g._buffer.get() == []
+    g._signal.send.assert_not_called() and g._signal.send_read_receipt.assert_not_called()
+
+
+async def test_guest_not_dm_not_a_contact(tmp_path):
+    from hollerback.mcp_server import build_mcp_server
+    from hollerback.message_buffer import MessageBuffer
+    from hollerback.pairing import PairingStore
+    from hollerback.trust import TrustPolicy
+    GuestStore(tmp_path / "guests.json").add(GUEST, GUEST_NUMBER, "read")
+    trust = TrustPolicy("pairing", pairing=PairingStore(tmp_path / "pairing.json"))
+    assert not trust.is_trusted(GUEST, GUEST_NUMBER)
+    mcp = build_mcp_server(signal_account=ACCOUNT, trust=trust, signal_client=AsyncMock(),
+                           message_buffer=MessageBuffer(), agents=[("t", "k" * 16)],
+                           host="127.0.0.1", port=7322)
+    content = await mcp.call_tool("list_signal_contacts", {})
+    content = content[0] if isinstance(content, tuple) else content
+    assert all(GUEST not in c.text for c in content)

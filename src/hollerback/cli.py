@@ -17,7 +17,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from .config import DEFAULT_CONFIG_PATH, AgentEntry, Config, load_config, save_config
+from .config import DEFAULT_CONFIG_PATH, AgentEntry, Config, is_e164, load_config, save_config
 
 console = Console()
 err_console = Console(stderr=True)
@@ -64,6 +64,7 @@ def _build_gateway(cfg: Config, acct: str, config_path: Path | None = None):
     from .backends import build_backend
     from .gateway import Gateway
     from .groups import TrustedGroups
+    from .guests import GuestStore
 
     return Gateway(
         signal_account=acct,
@@ -86,6 +87,7 @@ def _build_gateway(cfg: Config, acct: str, config_path: Path | None = None):
         permission_timeout=cfg.agent.permission_timeout,
         trusted_groups=TrustedGroups(config_path, cfg.access.trusted_groups),
         group_prefix=cfg.access.group_prefix,
+        guests=GuestStore(cfg.guests.storage),
     )
 
 
@@ -543,6 +545,140 @@ def groups_untrust(ctx, group_id):
         sys.exit(1)
     edit_trusted_groups(config_path, remove=group_id)
     console.print(f"[green]✓[/green] No longer trusted: {group_id}")
+
+
+# ── guests ────────────────────────────────────────────────────────────────────
+
+@cli.group()
+@click.pass_context
+def guests(ctx):
+    """Guests: people trusted only in groups you're in, with approved tools.
+
+    A guest is heard only in a Signal group that the owner (access.owner) is
+    also a member of, and only when they address the gateway. Being a guest
+    gives nothing in a direct message. Tools are ACP tool kinds; in a guest's
+    agent turn an approved kind runs without asking, anything else asks the
+    owner. See docs/roadmap/decisions/guests.md."""
+
+
+def _guest_store(cfg: Config):
+    from .guests import GuestStore
+    return GuestStore(cfg.guests.storage)
+
+
+def _resolve_guest(cfg: Config, who: str) -> tuple[str, str | None]:
+    """(aci, number) for a number or an ACI; exits if a number can't be resolved."""
+    from .guests import is_aci
+    from .signal_client import SignalClient
+    if is_aci(who):
+        return who.lower(), None
+    if not is_e164(who):
+        err_console.print(f"[red]Not a phone number (+E.164) or Signal ACI:[/red] {who}")
+        sys.exit(1)
+
+    async def lookup():
+        async with SignalClient(cfg.daemon.account, host=cfg.daemon.signal_cli_host,
+                                port=cfg.daemon.signal_cli_port) as client:
+            return await client.resolve_number(who)
+    try:
+        aci = asyncio.run(lookup())
+    except Exception as e:
+        err_console.print(f"[red]Cannot look up {who} in signal-cli:[/red] {e}")
+        sys.exit(1)
+    if aci is None:
+        err_console.print(f"[red]Can't tell which Signal account {who} is.[/red] They may hide "
+                          "their number. Add them by their ACI instead, or let them ask from a "
+                          "group you're both in.")
+        sys.exit(1)
+    return aci, who
+
+
+def _tools_or_exit(value: str):
+    from .guests import parse_tools
+    try:
+        return parse_tools(value)
+    except ValueError as e:
+        err_console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+
+def _guest_write(fn):
+    from .guests import GuestFileError
+    try:
+        return fn()
+    except GuestFileError as e:
+        err_console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+
+@guests.command("list")
+@click.pass_context
+def guests_list(ctx):
+    """List guests and their approved tools."""
+    cfg = _load_or_exit(ctx.obj["config_path"])
+    found = _guest_store(cfg).list()
+    if not found:
+        console.print("[dim]No guests.[/dim]")
+        return
+    table = Table("Number", "Approved tools", "Added by")
+    table.add_column("Signal account (ACI)", overflow="fold", min_width=36)
+    for g in found:
+        table.add_row(g.number or "(hidden)", ", ".join(g.tools) or "(none: every tool asks you)",
+                      g.added_by, g.aci)
+    console.print(table)
+
+
+@guests.command("add")
+@click.argument("who")
+@click.option("--tools", default="", help="Comma-separated tool kinds approved without asking, "
+              "e.g. read,search. Leave out to have every tool ask you.")
+@click.pass_context
+def guests_add(ctx, who, tools):
+    """Make WHO (a phone number or Signal ACI) a guest, or change their tools."""
+    cfg = _load_or_exit(ctx.obj["config_path"])
+    kinds = _tools_or_exit(tools)
+    aci, number = _resolve_guest(cfg, who)
+    if aci == (cfg.access.owner or "").lower():
+        err_console.print("[red]That is the owner, who is never a guest.[/red]")
+        sys.exit(1)
+    g = _guest_write(lambda: _guest_store(cfg).add(aci, number, kinds, added_by="cli"))
+    console.print(f"[green]✓[/green] {g.number or g.aci} is a guest. Approved tools: "
+                  f"{', '.join(g.tools) or 'none (every tool asks you)'}.")
+    if not cfg.access.owner:
+        err_console.print("[yellow]Warning:[/yellow] access.owner is not set, so guests are "
+                          "never heard (they need a group the owner is in).")
+    if "execute" in g.tools or "delete" in g.tools:
+        err_console.print("[yellow]Warning:[/yellow] execute and delete let the agent run "
+                          "commands or remove files for anyone who can steer this guest's messages.")
+
+
+@guests.command("tools")
+@click.argument("who")
+@click.argument("tools", default="")
+@click.pass_context
+def guests_tools(ctx, who, tools):
+    """Set a guest's approved tools (comma-separated; empty for none)."""
+    cfg = _load_or_exit(ctx.obj["config_path"])
+    kinds = _tools_or_exit(tools)
+    g = _guest_write(lambda: _guest_store(cfg).set_tools(who, kinds))
+    if g is None:
+        err_console.print(f"[red]Not a guest:[/red] {who} (see `hollerback guests list`)")
+        sys.exit(1)
+    console.print(f"[green]✓[/green] {g.number or g.aci}: approved tools "
+                  f"{', '.join(g.tools) or 'none (every tool asks you)'}.")
+
+
+@guests.command("remove")
+@click.argument("who")
+@click.pass_context
+def guests_remove(ctx, who):
+    """Stop treating WHO (number or ACI) as a guest. A running gateway applies it at once."""
+    cfg = _load_or_exit(ctx.obj["config_path"])
+    g = _guest_write(lambda: _guest_store(cfg).remove(who))
+    if g is None:
+        err_console.print(f"[red]Not a guest:[/red] {who} (see `hollerback guests list`)")
+        sys.exit(1)
+    console.print(f"[green]✓[/green] {g.number or g.aci} is no longer a guest.")
 
 
 # ── pairing ───────────────────────────────────────────────────────────────────

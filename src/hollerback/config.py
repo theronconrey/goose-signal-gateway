@@ -218,6 +218,12 @@ class PairingConfig:
 
 
 @dataclass
+class GuestsConfig:
+    # people trusted only in groups the owner is in (docs/roadmap/decisions/guests.md)
+    storage: Path = field(default_factory=lambda: _STATE / "guests.json")
+
+
+@dataclass
 class LoggingConfig:
     level: str = "INFO"
     # also log `hollerback start` to this file (rotating, mode 0600); unset: journald/stderr only
@@ -267,6 +273,7 @@ class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     access: AccessConfig = field(default_factory=AccessConfig)
     pairing: PairingConfig = field(default_factory=PairingConfig)
+    guests: GuestsConfig = field(default_factory=GuestsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     signal: SignalConfig = field(default_factory=SignalConfig)
@@ -302,6 +309,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     _warn_legacy_goosed_keys(raw)
     ac = raw.get("access") or {}
     p = raw.get("pairing") or {}
+    gu = raw.get("guests") or {}
     lo = raw.get("logging") or {}
     mc = raw.get("mcp") or {}
     sg = raw.get("signal") or {}
@@ -340,6 +348,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
             code_ttl_minutes=p.get("code_ttl_minutes", 60),
             max_pending=p.get("max_pending", 3),
         ),
+        guests=GuestsConfig(storage=_path(gu.get("storage"), _STATE / "guests.json")),
         logging=LoggingConfig(
             level=lo.get("level", "INFO"),
             file=_log_file(lo.get("file")),
@@ -452,6 +461,9 @@ def save_config(config: Config, path: Path = DEFAULT_CONFIG_PATH) -> None:
             "storage": str(config.pairing.storage),
             "code_ttl_minutes": config.pairing.code_ttl_minutes,
             "max_pending": config.pairing.max_pending,
+        },
+        "guests": {
+            "storage": str(config.guests.storage),
         },
         "logging": {
             "level": config.logging.level,

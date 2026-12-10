@@ -245,16 +245,39 @@ class SignalClient:
         return int(result.get("result", {}).get("timestamp", 0))
 
     async def list_groups(self) -> list[dict]:
-        """Groups this account is in: [{"id", "name", "is_member"}]."""
+        """Groups this account is in: [{"id", "name", "is_member", "members"}].
+        members are the current members' [{"aci" (lower case), "number" (None
+        if hidden)}]; pending and requesting members are not included."""
         result = await self._rpc("listGroups", {"account": self._account})
         if "error" in result:
             raise RuntimeError(f"signal-cli listGroups error: {result['error']}")
         groups = []
         for g in result.get("result") or []:
             if isinstance(g, dict) and isinstance(g.get("id"), str) and g["id"]:
+                members = []
+                for m in g.get("members") or ():
+                    uuid = m.get("uuid") if isinstance(m, dict) else None
+                    if isinstance(uuid, str) and _ACI_SHAPE.fullmatch(uuid):
+                        num = m.get("number")
+                        members.append({"aci": uuid.lower(),
+                                        "number": num if isinstance(num, str) and num else None})
                 groups.append({"id": g["id"], "name": g.get("name") or None,
-                               "is_member": bool(g.get("isMember", True))})
+                               "is_member": bool(g.get("isMember", True)), "members": members})
         return groups
+
+    async def resolve_number(self, number: str) -> str | None:
+        """The ACI (lower case) behind a phone number, or None if it can't be
+        told for sure. Looks in the members of this account's groups, then in
+        signal-cli's known identities. Not getUserStatus: it returned a UUID
+        that was not the ACI for the account's own number."""
+        found = {m["aci"] for g in await self.list_groups() for m in g["members"]
+                 if m["number"] == number}
+        if not found:
+            result = await self._rpc("listIdentities", {"account": self._account, "number": number})
+            found = {e["uuid"].lower() for e in (result.get("result") or ())
+                     if isinstance(e, dict) and e.get("number") == number
+                     and isinstance(e.get("uuid"), str) and _ACI_SHAPE.fullmatch(e["uuid"])}
+        return found.pop() if len(found) == 1 else None
 
     async def send_read_receipt(self, recipient: str, timestamps: list[int]) -> None:
         """Send a read receipt, causing the sender to see filled double ticks."""

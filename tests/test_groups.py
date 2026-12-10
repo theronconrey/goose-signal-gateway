@@ -247,7 +247,7 @@ async def test_groups_cli_list_groups_rpc():
     c = SignalClient(ACCOUNT)
     c._rpc = AsyncMock(return_value={"result": [
         {"id": GID, "name": "Test group", "isMember": True}, {"id": ""}, "junk"]})
-    assert await c.list_groups() == [{"id": GID, "name": "Test group", "is_member": True}]
+    assert await c.list_groups() == [{"id": GID, "name": "Test group", "is_member": True, "members": []}]
     await c.close()
 
 

@@ -222,6 +222,18 @@ hollerback start              # foreground, for debugging
 
 ---
 
+## Upgrading from 0.3.0 to 0.3.1
+
+A maintenance release: fixes found in review.
+
+| What changed | What to do |
+|--------------|------------|
+| `logging.file` now works: `hollerback start` also logs to that file (rotating, readable only by you). It is unset by default. The path earlier setups saved, `~/.local/state/hollerback/gateway.log`, is ignored so nothing starts logging unasked. | To log to a file, set `logging.file` to another path, e.g. `~/.local/state/hollerback/hollerback.log`. |
+| The gateway recognises its own messages by its Signal account ID as well as its number. | Nothing. |
+| `systemd/hollerback.service` (the reference unit) runs `~/.local/bin/hollerback`. | Nothing if you use `hollerback start --detach`, which writes the unit itself. |
+
+---
+
 ## Upgrading from 0.2.0 to 0.3.0
 
 0.3.0 adds the [Claude Code channel](#claude-code-channel) and [agent backends](#agent-backends): hollerback can hand trusted senders' messages to claude-agent-acp or Goose and send the replies itself. Existing MCP clients keep working, and nothing answers on its own unless you turn an agent backend on.

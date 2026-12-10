@@ -1041,3 +1041,5 @@ title = "Report Signal safety-number changes for paired contacts and require re-
 [[backlog]]
 title = "Group messages: the SSE parser ignores groupInfo, so group messages are handled as DMs from the sender and unknown group members get pairing-code DMs (found in G1.7 review)"
 
+[[backlog]]
+title = "If the own-ACI lookup keeps failing, its warning repeats on every event-stream reconnect and adds up to 5 s per reconnect; log once and back off (found in G4.3 review round 2)"

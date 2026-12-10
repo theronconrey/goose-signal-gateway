@@ -244,11 +244,11 @@ class SignalClient:
             raise RuntimeError(f"signal-cli send error: {result['error']}")
         return int(result.get("result", {}).get("timestamp", 0))
 
-    async def list_groups(self) -> list[dict]:
+    async def list_groups(self, timeout: float | None = None) -> list[dict]:
         """Groups this account is in: [{"id", "name", "is_member", "members"}].
         members are the current members' [{"aci" (lower case), "number" (None
         if hidden)}]; pending and requesting members are not included."""
-        result = await self._rpc("listGroups", {"account": self._account})
+        result = await self._rpc("listGroups", {"account": self._account}, timeout=timeout)
         if "error" in result:
             raise RuntimeError(f"signal-cli listGroups error: {result['error']}")
         groups = []

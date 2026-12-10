@@ -162,15 +162,19 @@ def edit_trusted_groups(config_path: Path, add: str | None = None, remove: str |
 class GroupMembers:
     """Current members of this account's groups, from signal-cli listGroups,
     cached for `ttl` seconds. A failed lookup gives None (callers fail
-    closed) and is not cached, so the next check tries again."""
+    closed); it is remembered for `fail_ttl` seconds, then retried."""
 
-    def __init__(self, signal_client, ttl: float = 15.0, clock=None):
+    def __init__(self, signal_client, ttl: float = 15.0, clock=None, fail_ttl: float = 5.0,
+                 timeout: float = 5.0):
         import time as _time
         self._signal = signal_client
         self._ttl = ttl
         self._clock = clock or _time.monotonic
+        self._fail_ttl = fail_ttl  # a failure is remembered briefly, so an outage
+        self._timeout = timeout    # can't make every check wait on signal-cli
         self._snapshot: dict[str, frozenset[str]] | None = None
         self._at = 0.0
+        self._failed_at: float | None = None
         self._lock = None  # created lazily, in the running loop
 
     async def snapshot(self) -> dict[str, frozenset[str]] | None:
@@ -179,18 +183,21 @@ class GroupMembers:
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
-            if self._snapshot is not None and self._clock() - self._at < self._ttl:
+            now = self._clock()
+            if self._snapshot is not None and now - self._at < self._ttl:
                 return self._snapshot
+            if self._failed_at is not None and now - self._failed_at < self._fail_ttl:
+                return None
             try:
-                groups = await self._signal.list_groups()
+                groups = await self._signal.list_groups(timeout=self._timeout)
                 snap = {g["id"]: frozenset(m["aci"] for m in g.get("members") or ())
                         for g in groups if g.get("is_member", True)}
             except Exception as e:
                 log.warning("Cannot list group members from signal-cli, treating guests as "
                             "not heard: %s", e)
-                self._snapshot = None
+                self._snapshot, self._failed_at = None, self._clock()
                 return None
-            self._snapshot, self._at = snap, self._clock()
+            self._snapshot, self._at, self._failed_at = snap, self._clock(), None
             return snap
 
     async def members(self, group_id: str) -> frozenset[str] | None:

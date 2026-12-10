@@ -25,6 +25,13 @@ direct messages (paired or in `access.allowed_users`) stay "contacts".
    the owner triggers one DM to the owner, who answers `guest <code> <kinds>`
    or `no <code>`. Nothing is posted in the group.
 
+6. **Answering guests (2026-12-10, owner agreed in G6.2).** MCP clients and
+   the Claude Code channel may send to an untrusted group only while a
+   guest's message from that group is visible to them (buffered, and the
+   guest and owner still members). A guest in one group never opens the
+   owner's other groups, even ones shared with other guests. Agent backends
+   reply only in the conversation's own group.
+
 Notes for implementers:
 
 - The tool kind is declared by the agent backend, not by the guest. A guest

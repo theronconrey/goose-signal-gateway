@@ -252,7 +252,7 @@ def build_mcp_server(
             log.error("Cannot read trusted groups, treating none as trusted: %s", e)
             return frozenset()
 
-    async def _classifier():
+    async def _classifier(msgs: list[dict]):
         """Who may be seen right now, for one batch: a function entry -> role
         ('owner'/'contact'/'guest' for a group message, 'contact' for a DM)
         or None if withheld. A group message is seen if its group is trusted
@@ -266,8 +266,12 @@ def build_mcp_server(
             acis = {c["aci"] for c in contacts if c["aci"]}
             config_numbers = {c["number"] for c in contacts if c["source"] == "config"}
             sender_ok = lambda m: m["aci"] in acis or m["phone_number"] in config_numbers
-        guest_of = await guest_access.snapshot() if guest_access is not None \
-            else (lambda gid, aci: None)
+        # the guest check needs signal-cli's member list: only look it up when
+        # some group message in this batch isn't already seen on the M5 path
+        needs_guest = guest_access is not None and any(
+            m.get("group_id") is not None and not (m["group_id"] in group_ids and sender_ok(m))
+            for m in msgs)
+        guest_of = await guest_access.snapshot() if needs_guest else (lambda gid, aci: None)
 
         def role_of(m):
             gid = m.get("group_id")
@@ -280,12 +284,25 @@ def build_mcp_server(
             return None  # group or sender no longer trusted: withhold what was buffered
         return role_of
 
+    async def _guest_groups() -> frozenset[str]:
+        """Untrusted groups agents may answer in: those with a guest's message
+        that is visible now (buffered, and the guest, the owner and the group
+        membership still check out). Not every group the owner shares with
+        some guest: a guest in one group must not open the others."""
+        if guest_access is None:
+            return frozenset()
+        entries = [m for m in await message_buffer.get() if m.get("group_id") is not None]
+        if not entries:
+            return frozenset()
+        role_of = await _classifier(entries)
+        return frozenset(m["group_id"] for m in entries if role_of(m) == "guest")
+
     async def _visible(msgs: list[dict]) -> list[dict]:
         """The messages an agent may see right now. Each is a copy with
         group_id/group_name/role set (None for a DM)."""
         if not msgs:
             return []
-        role_of = await _classifier()
+        role_of = await _classifier(msgs)
         out = []
         for m in msgs:
             role = role_of(m)
@@ -325,9 +342,23 @@ def build_mcp_server(
         phone_number is always None on a group message: never put a member's
         number in a group reply.
         """
-        msgs = await message_buffer.get(phone_number=phone_number, since=since)
+        msgs = await message_buffer.get(since=since)
         if group_id is not None:
             msgs = [m for m in msgs if m.get("group_id") == group_id]
+        if phone_number is not None:
+            # a DM matches its number or aci; a group message matches only by
+            # aci, or by the number of a contact who shares it, so a guess at a
+            # guest's hidden number can't be confirmed
+            p = phone_number.lower()
+            contacts = await _recipients()
+            contact_acis = {c["aci"].lower() for c in contacts
+                            if c["aci"] and (c["number"] == phone_number or c["aci"].lower() == p)}
+            contact_number = any(c["number"] == phone_number for c in contacts)
+            msgs = [m for m in msgs if m["aci"].lower() == p
+                    or (m.get("group_id") is None and m["phone_number"] == phone_number)
+                    or (m.get("group_id") is not None and (
+                        m["aci"].lower() in contact_acis
+                        or (contact_number and m["phone_number"] == phone_number)))]
         return await _visible(msgs)
 
     @mcp.tool()
@@ -335,14 +366,12 @@ def build_mcp_server(
         """
         List the Signal groups this gateway may answer in.
 
-        These are the trusted groups, plus groups where a guest may be heard
-        (the owner and a guest are both members). They are the only valid
+        These are the trusted groups, plus any other group with a guest's
+        message you can still see (get_messages), so you can answer them. They are the only valid
         targets for send_group_message. name is the group's title, set by its
         members (untrusted text), or None if signal-cli can't say right now.
         """
-        ids = await _trusted_group_ids()
-        if guest_access is not None:
-            ids = ids | await guest_access.open_groups()
+        ids = await _trusted_group_ids() | await _guest_groups()
         if not ids:
             return []
         names: dict[str, str | None] = {}
@@ -373,8 +402,7 @@ def build_mcp_server(
         if lint_error is not None:
             log.info("MCP send_group_message rejected: %s", lint_error)
             return {"success": False, "error": lint_error}
-        if group_id not in await _trusted_group_ids() and not (
-                guest_access is not None and await guest_access.group_open(group_id)):
+        if group_id not in await _trusted_group_ids() and group_id not in await _guest_groups():
             log.info("MCP send_group_message refused: group is not trusted")
             return {"success": False, "error": (
                 f"{group_id} is not a trusted group of this gateway. "
@@ -541,7 +569,7 @@ def build_mcp_server(
                 last = after
                 backlog = await message_buffer.get_after(after)
                 if backlog:
-                    role_of = await _classifier()
+                    role_of = await _classifier(backlog)
                     for m in backlog:
                         role = role_of(m)
                         if role is not None:
@@ -562,7 +590,7 @@ def build_mcp_server(
                     if m["seq"] <= last:
                         continue  # already sent during replay
                     last = m["seq"]
-                    role = (await _classifier())(m)
+                    role = (await _classifier([m]))(m)
                     if role is None:
                         continue  # no longer trusted
                     yield event(m, role)

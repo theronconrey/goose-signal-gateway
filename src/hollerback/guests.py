@@ -253,37 +253,6 @@ class GuestAccess:
             return None
         return g
 
-    async def open_groups(self) -> frozenset[str]:
-        """Groups where guest access applies now (see group_open)."""
-        import asyncio
-        if not self.enabled:
-            return frozenset()
-        try:
-            guests = {g.aci for g in await asyncio.to_thread(self._guests.list)}
-            snap = await self._members.snapshot() if guests else {}
-        except Exception as e:
-            log.error("Guest check failed, treating groups as closed: %s", e)
-            return frozenset()
-        if not snap:
-            return frozenset()
-        return frozenset(gid for gid, ms in snap.items() if self._owner in ms and guests & ms)
-
-    async def group_open(self, group_id: str) -> bool:
-        """True if guest access applies in this group now: the owner and at
-        least one guest are current members. Agents may then reply there."""
-        import asyncio
-        if not self.enabled or not group_id:
-            return False
-        try:
-            guests = {g.aci for g in await asyncio.to_thread(self._guests.list)}
-            if not guests:
-                return False
-            members = await self._members.members(group_id)
-        except Exception as e:
-            log.error("Guest check failed, treating the group as closed: %s", e)
-            return False
-        return members is not None and self._owner in members and bool(guests & members)
-
     async def snapshot(self):
         """For a batch: a function (group_id, aci) -> Guest | None, with one
         guests.json read and one member lookup."""

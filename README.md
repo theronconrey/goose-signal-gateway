@@ -370,7 +370,7 @@ hollerback guests remove <number-or-aci>                    # stop
 
 A number is turned into the person's Signal account through your groups' member lists, then signal-cli's known contacts; if that isn't certain, use their ACI. Guests are stored in `guests.storage` (default `~/.local/state/hollerback/guests.json`), and a running gateway applies changes at once. Removing a guest, or either of you leaving the group, stops their queued agent turns and withholds what they sent.
 
-Guest messages carry `role: "guest"` (MCP `get_messages`, `/events`, and the channel's meta; group messages from others are `"owner"` or `"contact"`). Agents are told the sender is a guest. `list_signal_groups` and `send_group_message` also cover groups where you and a guest are both members.
+Guest messages carry `role: "guest"` (MCP `get_messages`, `/events`, and the channel's meta; group messages from others are `"owner"` or `"contact"`). Agents are told the sender is a guest. `list_signal_groups` and `send_group_message` also cover a group that isn't trusted while a guest's message from it is still visible, so agents can answer; a guest in one group never opens your other groups.
 
 ---
 
@@ -490,7 +490,7 @@ Enough for a personal "three agents on my desktop share my Signal number" setup.
 | `list_signal_contacts` | Trusted contacts any agent can message, each with a `source`: `config`, `pairing`, or (open policy only) `inbound` |
 | `send_signal_message(phone_number, message)` | Send to a contact listed by `list_signal_contacts`, by number or `aci` |
 | `get_messages(phone_number?, since?, group_id?)` | Buffered inbound messages from currently trusted senders, in direct messages and trusted groups; filter by number, `aci`, timestamp (ms) or group |
-| `list_signal_groups` | Trusted groups (see [Groups](#groups)), plus groups where you and a [guest](#guests) are members, each with `group_id` and `name` |
+| `list_signal_groups` | Trusted groups (see [Groups](#groups)), plus groups with a visible [guest](#guests) message, each with `group_id` and `name` |
 | `send_group_message(group_id, message)` | Send to one of those groups |
 
 **Fields:** contacts have `phone_number` (`null` if hidden), `aci` and `source`. Messages have `phone_number`, `aci`, `text`, `timestamp`, `seq`, `group_id`, `group_name` and `role` (these three are `null` for a direct message; `role` is `owner`, `contact` or `guest`). On a group message `phone_number` is always `null`, so an agent can't repeat a member's number in the group; the Claude Code channel likewise leaves out `sender_number` for group messages. `send_signal_message` returns `success` and `error` (`null` on success). `get_signal_identity` reports `signal_connected`, `last_signal_event_ms`, `last_signal_error` and `buffered_messages`; `signal_connected: false` means new Signal messages are not arriving right now (signal-cli down or reconnecting), and `last_signal_error` says why.

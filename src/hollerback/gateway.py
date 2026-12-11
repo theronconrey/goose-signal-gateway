@@ -371,12 +371,13 @@ class Gateway:
                     pairing_reply = PAIRING_MESSAGE_TEMPLATE.format(
                         code=code, ttl_minutes=self._pairing.ttl_minutes)
                     log.info("Pairing code %s issued for %s", code, sender)
+            elif (owner_reply := await self._take_guest_answer(aci, text)) is not None:
+                # the owner answering a guest request: not buffered, so agents
+                # never see the code or the answer
+                pairing_reply = owner_reply or None
             else:
                 await self._buffer.append(aci, number, text, msg.timestamp)
-                owner_reply = await self._take_guest_answer(aci, text)
-                if owner_reply is not None:
-                    pairing_reply = owner_reply or None  # the owner answering a guest request
-                elif self._broker is not None and self._broker.take_verdict(aci, text):
+                if self._broker is not None and self._broker.take_verdict(aci, text):
                     pass  # the owner answering a permission request, not a new turn
                 elif self._router is not None and aci.startswith(GROUP_PREFIX):
                     log.warning("Not handing a DM to the agent: sender id looks like a group")
@@ -556,13 +557,18 @@ class Gateway:
         if why is not None:
             log.debug("No guest request for %s: %s", msg.sender, why)
             return
+        def stranger() -> bool:
+            # one worker-thread hop for the file checks
+            if not self._trust.is_trusted(self._owner, None):
+                return False  # the owner couldn't answer from their DM: don't ask
+            if self._trust.is_trusted(aci, msg.sender_number):
+                return False  # a contact
+            if self._guests.get(aci) is not None:
+                return False  # already a guest
+            return not self._guests.unreadable  # can't tell: ask nothing (fail closed)
         try:
-            if await asyncio.to_thread(self._trust.is_trusted, aci, msg.sender_number):
-                return  # a contact (here: in a group that isn't open to them)
-            if await asyncio.to_thread(self._guests.get, aci) is not None:
-                return  # already a guest
-            if await asyncio.to_thread(lambda: self._guests.unreadable):
-                return  # can't tell: ask nothing (fail closed)
+            if not await asyncio.to_thread(stranger):
+                return
         except Exception as e:
             log.error("Guest request check failed for %s: %s", msg.sender, e)
             return

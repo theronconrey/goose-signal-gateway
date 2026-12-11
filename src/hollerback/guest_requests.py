@@ -33,15 +33,19 @@ CLOSED_MEMORY = 24 * 3600.0  # seconds an answered/expired code is still recogni
 _LETTERS = "abcdefghjkmnpqrstuvwxyz"  # no i, l, o
 _DIGITS = "23456789"  # no 0, 1
 _ANSWER = re.compile(r"\s*(guest|no)\s+([a-z]{3}[0-9]{3})(?:\s+(.*?))?\s*", re.IGNORECASE | re.DOTALL)
-_LONG_DIGITS = re.compile(r"\d{5,}")
+_DIGIT = re.compile(r"\d")
+NUMBER_DIGITS = 7  # a field with this many digits in all may hold a phone number
 
 
 def scrub(value: str | None, limit: int) -> str:
     """Member-chosen text (profile or group name) for the owner's DM: one
-    line, capped, double quotes replaced, and any long run of digits hidden
-    so a phone number is never shown."""
+    line, capped, double quotes replaced, and every digit hidden once the
+    field holds NUMBER_DIGITS or more of them, so a phone number is never
+    shown, however it is written ("+1 (555) 123-4567")."""
     from .channel import _one_line
-    flat = _LONG_DIGITS.sub(lambda m: "#" * len(m.group(0)), _one_line(value or "", 10 * limit))
+    flat = _one_line(value or "", 10 * limit)
+    if len(_DIGIT.findall(flat)) >= NUMBER_DIGITS:
+        flat = _DIGIT.sub("#", flat)
     flat = flat.replace('"', "'")
     return flat if len(flat) <= limit else flat[:limit - 1] + "…"
 

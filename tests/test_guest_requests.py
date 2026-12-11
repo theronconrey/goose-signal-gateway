@@ -259,3 +259,29 @@ async def test_guest_request_limits_prompt_flattened_no_number(tmp_path):
 def test_guest_request_limits_scrub_caps():
     assert len(scrub("x" * 500, 40)) == 40
     assert scrub("call 5551234567 now", 40) == "call ########## now"
+    assert scrub("+1 (555) 123-4567", 40) == "+# (###) ###-####"
+    assert scrub("555 123 4567", 40) == "### ### ####"
+    assert scrub("Barry 2nd", 40) == "Barry 2nd"  # a few digits are fine
+
+
+async def test_guest_request_limits_formatted_number_hidden(tmp_path):
+    g, _ = build(tmp_path, gm=EVERYONE)
+    m = gmsg(STRANGER, "hi", 1)
+    m.sender_name = "+1 (555) 123-4567"
+    m.group_name = "call 555 123 4567"
+    await g._handle(m)
+    [prompt] = owner_dms(g)
+    assert "123" not in prompt and "4567" not in prompt
+
+
+async def test_guest_request_not_when_owner_untrusted(tmp_path):
+    g, _ = build(tmp_path, gm=EVERYONE)
+    assert g._pairing.revoke_approval(OWNER)
+    await g._handle(gmsg(STRANGER, "hi", 1))
+    g._signal.send.assert_not_called()
+
+
+async def test_guest_request_answer_not_buffered(tmp_path):
+    g, store, code = await ask(tmp_path)
+    await g._handle(dm(OWNER, f"guest {code} read", 10))
+    assert all(code not in m["text"] for m in await g._buffer.get())

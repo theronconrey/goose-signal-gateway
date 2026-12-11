@@ -26,7 +26,8 @@ async def test_member_opens_untrusted_group_for_owner_and_contacts(tmp_path):
     await g._handle(gmsg(STRANGER, "from stranger", 3))
     assert [(m["text"], m["role"]) for m in await g._buffer.get()] == [
         ("from owner", "owner"), ("from contact", "contact")]
-    g._signal.send.assert_not_called()  # the stranger gets nothing, not even a code
+    # the stranger gets nothing, not even a code; only the owner is asked (G6.4)
+    assert [c.args[0] for c in g._signal.send.await_args_list] == [OWNER]
 
 
 async def test_member_opens_not_without_owner(tmp_path):
@@ -64,7 +65,14 @@ async def test_member_opens_open_policy_only_for_owner(tmp_path):
 
 
 async def test_member_opens_strangers_never_trigger_lookups(tmp_path):
+    # since G6.4 a stranger's first addressed message may look up members
+    # once (for a guest request); a flood costs no more than that
     g, _ = build(tmp_path)
+    for i in range(20):
+        await g._handle(gmsg(STRANGER, f"spam {i}", i + 1))
+    assert g._signal.list_groups.await_count <= 1
+    assert g._signal.send.await_count == 1  # one request to the owner
+    g, _ = build(tmp_path / "b", owner=None)  # no owner: no requests, no lookups
     for i in range(20):
         await g._handle(gmsg(STRANGER, f"spam {i}", i + 1))
     g._signal.list_groups.assert_not_called()

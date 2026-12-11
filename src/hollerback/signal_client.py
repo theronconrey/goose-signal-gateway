@@ -60,6 +60,9 @@ class IncomingMessage:
     # the i-th U+FFFC placeholder in text is the i-th span. signal-cli's
     # mention "name" is a phone number, so it is deliberately not kept.
     mention_spans: tuple[str | None, ...] = ()
+    # the sender's profile name (envelope sourceName), chosen by the sender;
+    # only for the owner's guest-request DM, flattened there
+    sender_name: str | None = None
 
     @property
     def sender(self) -> str:
@@ -151,7 +154,8 @@ def parse_envelope(env: dict, own_account: str, own_aci: str | None = None) -> I
                            group_name=group_name if isinstance(group_name, str) and group_name else None,
                            mentions=mentions,
                            mention_spans=spans,
-                           quote_author=quote_author if isinstance(quote_author, str) and quote_author else None)
+                           quote_author=quote_author if isinstance(quote_author, str) and quote_author else None,
+                           sender_name=name if isinstance(name := env.get("sourceName"), str) and name else None)
 
 
 class SignalClient:

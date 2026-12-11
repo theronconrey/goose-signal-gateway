@@ -100,6 +100,9 @@ class Gateway:
         self._guest_access_obj = None  # built on first use, once the Signal client exists
         self._guest_dm_replied: dict[str, float] = {}  # guest aci -> monotonic time of last reply
         self._clock = time.monotonic
+        from .guest_requests import GuestRequests
+        # group members asking to be guests (G6.4); needs guests.json and an owner
+        self._requests = GuestRequests() if guests is not None and self._owner else None
         # per-group intake queues (see _handle_group), dropped when idle
         self._group_locks: dict[str, asyncio.Lock] = {}
         self._group_lock_users: dict[str, int] = {}
@@ -370,7 +373,10 @@ class Gateway:
                     log.info("Pairing code %s issued for %s", code, sender)
             else:
                 await self._buffer.append(aci, number, text, msg.timestamp)
-                if self._broker is not None and self._broker.take_verdict(aci, text):
+                owner_reply = await self._take_guest_answer(aci, text)
+                if owner_reply is not None:
+                    pairing_reply = owner_reply or None  # the owner answering a guest request
+                elif self._broker is not None and self._broker.take_verdict(aci, text):
                     pass  # the owner answering a permission request, not a new turn
                 elif self._router is not None and aci.startswith(GROUP_PREFIX):
                     log.warning("Not handing a DM to the agent: sender id looks like a group")
@@ -496,6 +502,10 @@ class Gateway:
             if not self._group_lock_users[gid]:
                 del self._group_lock_users[gid]
                 self._group_locks.pop(gid, None)
+        if heard is None:
+            # outside the group's queue: telling the owner can't hold it up
+            await self._maybe_request_guest(msg)
+            return
         if not heard:
             return
         try:
@@ -503,13 +513,14 @@ class Gateway:
         except Exception as e:
             log.warning("Could not send read receipt to %s: %s", sender, e)
 
-    async def _admit_group(self, msg: IncomingMessage, text: str) -> bool:
+    async def _admit_group(self, msg: IncomingMessage, text: str) -> bool | None:
         """Under the group's queue: decide the sender's role, then buffer and
-        hand on under the intake lock. True if the message was heard."""
+        hand on under the intake lock. True if the message was heard, None if
+        the sender is not heard in this group, False if dropped otherwise."""
         aci, number, sender = msg.sender_aci, msg.sender_number, msg.sender
         if await self._group_role(msg.group_id, aci, number) is None:
             log.debug("Dropping group message from %s: not heard in this group", sender)
-            return False
+            return None
         async with self._intake_lock:
             role = await self._group_role(msg.group_id, aci, number)
             if role is None:
@@ -529,6 +540,69 @@ class Gateway:
                 self._router.submit(GROUP_PREFIX + msg.group_id,
                                     group_prompt(self._who(aci, role), text), sender=aci)
         return True
+
+    async def _maybe_request_guest(self, msg: IncomingMessage) -> None:
+        """An unheard member addressed the gateway: if they are a stranger
+        (not the owner, a contact or a guest) and the owner is in this group,
+        ask the owner in their DM whether to make them a guest (G6.4). Nothing
+        goes to the group or the member. Limits are checked before any lookup."""
+        reqs, access = self._requests, self._guest_access()
+        if reqs is None or access is None or not access.enabled:
+            return
+        aci, gid = msg.sender_aci.lower(), msg.group_id
+        if aci == self._owner:
+            return
+        why = reqs.blocked(aci, gid)
+        if why is not None:
+            log.debug("No guest request for %s: %s", msg.sender, why)
+            return
+        try:
+            if await asyncio.to_thread(self._trust.is_trusted, aci, msg.sender_number):
+                return  # a contact (here: in a group that isn't open to them)
+            if await asyncio.to_thread(self._guests.get, aci) is not None:
+                return  # already a guest
+            if await asyncio.to_thread(lambda: self._guests.unreadable):
+                return  # can't tell: ask nothing (fail closed)
+        except Exception as e:
+            log.error("Guest request check failed for %s: %s", msg.sender, e)
+            return
+        if not await access.owner_member(gid):
+            return
+        r = reqs.open(aci, msg.sender_number, msg.sender_name, gid, msg.group_name)
+        if r is None:
+            return
+        log.info("Guest request %s: %s addressed the gateway in group %s; asking the owner",
+                 r.code, aci[:8], _quoted_name(msg.group_name))
+        try:
+            await self._signal.send(self._owner, reqs.prompt(r))
+        except Exception as e:
+            reqs.withdraw(r.code)
+            log.warning("Could not send guest request %s to the owner: %s", r.code, e)
+
+    async def _take_guest_answer(self, aci: str, text: str) -> str | None:
+        """The owner's DM answering a guest request: the reply for the owner
+        ("" for none), or None if this message isn't such an answer. Only the
+        owner's own DM gets here; group messages never do."""
+        if self._requests is None or not self._owner or aci.lower() != self._owner:
+            return None
+        ans = self._requests.answer(text)
+        if ans is None:
+            return None
+        if ans.tools is None:
+            if ans.request is not None:
+                log.info("Owner declined guest request %s", ans.request.code)
+            return ans.reply
+        r = ans.request
+        try:
+            await asyncio.to_thread(self._guests.add, r.aci, r.number, list(ans.tools), "request")
+        except Exception as e:
+            log.error("Could not add guest from request %s: %s", r.code, e)
+            return (f"Could not add them as a guest ({type(e).__name__}); request {r.code} "
+                    f"is still open.")
+        self._requests.approved(r)
+        log.info("Owner approved guest request %s: %s added with tools %s",
+                 r.code, r.aci[:8], ",".join(ans.tools) or "none")
+        return self._requests.describe(r, ans.tools)
 
     async def _agent_sender_trusted(self, conversation: str, sender: str) -> bool:
         # asked before each agent turn and each reply: the sender (and, in a

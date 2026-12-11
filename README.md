@@ -231,6 +231,21 @@ The file rotates at 5 MB (three old copies are kept), is readable only by you, a
 
 ---
 
+## Upgrading from 0.4.0 to 0.5.0
+
+0.5.0 adds [guests](#guests) and opens groups you're in. Read the first row before upgrading if `access.owner` is set.
+
+| What changed | What to do |
+|--------------|------------|
+| A group you (`access.owner`) are a current member of no longer needs `groups trust`: you and your contacts are heard there when you address the gateway. `access.trusted_groups` is still needed for groups you're not in. Strangers are never heard in a group. Under `dm_policy: open` your membership opens a group only for you. | Check `hollerback groups list`. With an agent backend, contacts in groups you share can now start agent turns there. |
+| New: guests, people trusted only in groups you share, with approved tool kinds. Stored in `guests.storage` (default `~/.local/state/hollerback/guests.json`). | Nothing, or `hollerback guests add`. |
+| A stranger who mentions the gateway in a group you're in now triggers one direct message to you asking whether to make them a guest. Nothing is posted in the group. | Answer `guest <code> <kinds>` or `no <code>`, or ignore it (it expires in 24 hours). |
+| A guest's direct message gets "I only talk with you in the groups we share. Mention me there." instead of a pairing code. | Nothing. |
+| Group messages carry `role` (`owner`, `contact` or `guest`) in `get_messages`, `/events` and the channel's meta. `list_signal_groups` and `send_group_message` also cover an untrusted group while a message from someone heard there is visible. | Nothing. |
+| Permission requests made during a guest's agent turn name the guest; approved kinds are allowed once without asking. | Nothing. |
+
+---
+
 ## Upgrading from 0.3.1 to 0.4.0
 
 0.4.0 adds [Signal groups](#groups). Nothing changes until you trust a group.
@@ -369,6 +384,8 @@ hollerback guests remove <number-or-aci>                    # stop
 ```
 
 A number is turned into the person's Signal account through your groups' member lists, then signal-cli's known contacts; if that isn't certain, use their ACI. Guests are stored in `guests.storage` (default `~/.local/state/hollerback/guests.json`), and a running gateway applies changes at once. Removing a guest, or either of you leaving the group, stops their queued agent turns and withholds what they sent.
+
+**Requests from a group.** When someone who isn't you, a contact or a guest mentions the gateway in a group you're in, you get one direct message: their profile name (flattened, never their number), the start of their ACI, and the group's name, with a code. Reply `guest <code> read,search` (any kinds, or `none` so every tool asks you) to make them a guest, or `no <code>` to decline. Only your own direct message counts, never a group message or anyone else's. They are told nothing either way, and nothing is posted in the group. Limits: one open request per person, at most 3 new requests per group per hour and 5 open at once; a request expires after 24 hours; after a `no` that person isn't asked about for 7 days. Requests live in memory, so a restart forgets them (the person can mention the gateway again). Contacts never trigger a request, and under `dm_policy: open` nobody does.
 
 Guest messages carry `role: "guest"` (MCP `get_messages`, `/events`, and the channel's meta; group messages from others are `"owner"` or `"contact"`). Agents are told the sender is a guest. `list_signal_groups` and `send_group_message` also cover a group that isn't trusted while a message from someone heard there is still visible, so agents can answer; a group where nobody spoke to the gateway stays closed to them.
 

@@ -95,7 +95,9 @@ async def test_guest_group_heard_stranger_never(tmp_path):
     g, _ = build(tmp_path)
     await g._handle(gmsg(STRANGER, "hi", 1))  # not a guest: silent, no pairing code
     assert await g._buffer.get() == []
-    g._signal.send.assert_not_called()
+    # only the owner hears of it (a guest request, G6.4); never the stranger or the group
+    assert [c.args[0] for c in g._signal.send.await_args_list] == [OWNER]
+    g._signal.send_group.assert_not_called()
     g._signal.send_read_receipt.assert_not_called()
 
 

@@ -559,8 +559,6 @@ class Gateway:
             return
         def stranger() -> bool:
             # one worker-thread hop for the file checks
-            if not self._trust.is_trusted(self._owner, None):
-                return False  # the owner couldn't answer from their DM: don't ask
             if self._trust.is_trusted(aci, msg.sender_number):
                 return False  # a contact
             if self._guests.get(aci) is not None:

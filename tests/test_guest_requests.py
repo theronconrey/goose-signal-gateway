@@ -274,11 +274,25 @@ async def test_guest_request_limits_formatted_number_hidden(tmp_path):
     assert "123" not in prompt and "4567" not in prompt
 
 
-async def test_guest_request_not_when_owner_untrusted(tmp_path):
-    g, _ = build(tmp_path, gm=EVERYONE)
-    assert g._pairing.revoke_approval(OWNER)
-    await g._handle(gmsg(STRANGER, "hi", 1))
-    g._signal.send.assert_not_called()
+async def test_guest_request_answer_owner_in_allowlist(tmp_path):
+    # the usual setup: the owner trusted by number through access.allowed_users
+    from hollerback.gateway import Gateway
+    from hollerback.groups import TrustedGroups
+    from hollerback.guests import GuestStore
+    from test_guest_groups import ACCOUNT, signal_mock
+    for policy in ("allowlist", "pairing"):
+        d = tmp_path / policy
+        store = GuestStore(d / "guests.json")
+        g = Gateway(signal_account=ACCOUNT, pairing_path=d / "pairing.json", dm_policy=policy,
+                    allowed_users=["+10000000001"], owner=OWNER,
+                    trusted_groups=TrustedGroups(None, []), guests=store)
+        g._signal = signal_mock(EVERYONE)
+        await g._handle(gmsg(STRANGER, "hi", 1))
+        code = code_of(owner_dms(g)[-1])
+        answer = dm(OWNER, f"guest {code} read", 10)
+        answer.sender_number = "+10000000001"
+        await g._handle(answer)
+        assert store.get(STRANGER).tools == ("read",), policy
 
 
 async def test_guest_request_answer_not_buffered(tmp_path):
